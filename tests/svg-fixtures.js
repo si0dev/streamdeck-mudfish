@@ -1,10 +1,10 @@
 'use strict';
 const {renderDial,dialPayload,dialServerName,nodeLocation,renderServerKey,renderCreditKey}=require('../com.hanamehalio.mudfishvpn.sdPlugin/bin/plugin.js');
 const fixtures=[
-  {vpn:'ON',apply:'적용됨',server:dialServerName(nodeLocation('JP Asia (Tokyo - RansomIT 5)')),rtt:45,country:'일본'},
+  {vpn:'연결됨',apply:'적용됨',server:dialServerName(nodeLocation('JP Asia (Tokyo - RansomIT 5)')),rtt:45,country:'일본'},
   {vpn:'연결중',apply:'연결 45%',server:dialServerName(nodeLocation('JP Asia (Tokyo - G-Core Labs 3)')),rtt:173,country:'일본'},
-  {vpn:'OFF',apply:'런처 미실행',server:dialServerName(nodeLocation('KR Asia (S. Korea - KT06 IDC)')),country:'한국'},
-  {vpn:'ON',apply:'선택',server:{value:"A&B <C> \"D\" 'E'",size:18},rtt:300,country:'전체'},
+  {vpn:'미실행',apply:'런처 미실행',server:dialServerName(nodeLocation('KR Asia (S. Korea - KT06 IDC)')),country:'한국'},
+  {vpn:'연결됨',apply:'선택',server:{value:"A&B <C> \"D\" 'E'",size:18},rtt:300,country:'전체'},
   {vpn:'미실행',apply:'런처 미실행',server:{value:'서버 없음',size:26},country:'한국'}
 ];
 const dial=fixtures.map((s,i)=>({sample:'dial'+(i+1),svg:renderDial(s),width:200,height:100}));

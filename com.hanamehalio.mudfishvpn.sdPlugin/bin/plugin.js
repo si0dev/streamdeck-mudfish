@@ -2,9 +2,10 @@
 const http=require('node:http'), https=require('node:https'), crypto=require('node:crypto');
 const BASE='com.hanamehalio.mudfishvpn';
 const UUID={toggle:BASE+'.toggle', server:BASE+'.server', relay:BASE+'.relay', credit:BASE+'.credit'};
-const STATUS='/do/mudrun/status', RTT='/do/rtt/staticnodes';
+const STATUS='/do/mudrun/status', RTT='/do/rtt/staticnodes', PROGRESS='/do/getconfprogress', ROUTE_REFRESH='/do/rt/refresh';
+const RELAY_POLL_MS=1800, USER_DATA_TTL_MS=5000, ROTATE_GRACE_MS=3000, ROUTE_TIMEOUT_MS=8000;
 const PUBLIC_NODES='https://mudfish.net/api/staticnodes', COUNTRY_TTL_MS=6*60*60*1000;
-const RELAY_TRIGGERS={rotate:'서버 선택',push:'적용 / ON·OFF',touch:'적용 / ON·OFF'};
+const RELAY_TRIGGERS={rotate:'서버 선택',push:'서버 적용 / 연결·해제',touch:'서버 적용 / 연결·해제'};
 const QUERY='query { user { items { iid name active adnmode confSidfrom confSidto destinationRid } progConf { mudfishFullvpnSid } simpleConf { adnmode confSidfrom confSidto } staticNodes { sid location } } }';
 const CREDIT_QUERY='query { user { payCredits payCurrency dataPlan } }';
 const ITEM_QUERY='query ItemConfig($iid: Int!) { user { item(iid: $iid) { iid active adnmode autorefresh destinationRid } } }';
@@ -90,7 +91,9 @@ function httpJson(url,method='GET',body,auth,timeoutMs=LOCAL_TIMEOUT_MS){
       res.on('end',()=>{
         if(res.statusCode===401||res.statusCode===403){reject(new Fault('SIGNIN'));return;}
         if(res.statusCode<200||res.statusCode>=300){reject(new Fault('HTTP'));return;}
-        try{resolve(JSON.parse(Buffer.concat(parts,len).toString('utf8')));}
+        const text=Buffer.concat(parts,len).toString('utf8');
+        if(url.pathname===ROUTE_REFRESH&&!text.trim()){resolve({});return;}
+        try{resolve(JSON.parse(text));}
         catch{reject(new Fault('RESPONSE'));}
       });
     });
@@ -102,7 +105,7 @@ function httpJson(url,method='GET',body,auth,timeoutMs=LOCAL_TIMEOUT_MS){
 }
 function makeApi({base='http://127.0.0.1:8282', httpCall=httpJson, centralOverride, publicOverride}={}){
   const local=async(path,method,body)=>{
-    try{return await httpCall(new URL(path,base),method,body,undefined,LOCAL_TIMEOUT_MS);}
+    try{return await httpCall(new URL(path,base),method,body,undefined,path===ROUTE_REFRESH?ROUTE_TIMEOUT_MS:LOCAL_TIMEOUT_MS);}
     catch(e){if(e.code==='REFUSED'||e.code==='TIMEOUT')throw new Fault('OFFLINE');throw e;}
   };
   async function status(){
@@ -130,40 +133,42 @@ function makeApi({base='http://127.0.0.1:8282', httpCall=httpJson, centralOverri
 
 
 const LABEL={OFFLINE:'런처 미실행',SIGNIN:'로그인 필요',NETWORK:'통신 오류',RESPONSE:'응답 확인 필요',QUERY:'아이템 조회 실패',HOST:'서버 주소 확인',MODE:'2홉/멀티패스는 미지원',FULL:'Full VPN 해제 필요',NOITEM:'활성 아이템 없음',NODE:'노드 목록 새로고침',PARTIAL:'일부 저장, 확인 필요',REJECT:'요청 실패',TIME:'연결 실패',BUSY:'적용 처리 중'};
-const DIAL_ERROR={OFFLINE:'런처 미실행',SIGNIN:'로그인 필요',QUERY:'서버 목록',NODE:'서버 목록',NOITEM:'아이템 없음',MODE:'2홉 미지원',FULL:'Full VPN',BUSY:'처리 중'};
-const VPN={on:'ON',off:'OFF',wait:'연결중',offline:'미실행',signin:'로그인'};
-const vpnBadge=s=>!s.isSignedIn?VPN.signin:!s.core_running?VPN.off:s.core_ready&&s.client_ready?VPN.on:VPN.wait;
+const DIAL_ERROR={OFFLINE:'런처 미실행',SIGNIN:'로그인 필요',QUERY:'서버 목록',NODE:'서버 목록',NOITEM:'아이템 없음',MODE:'2홉 미지원',FULL:'Full VPN',BUSY:'처리 중',TIME:'연결 실패'};
+const VPN={on:'연결됨',off:'미연결',wait:'연결중',offline:'미실행',signin:'로그인'};
+const coreOn=s=>Boolean(s.core_running&&s.core_ready&&s.client_ready&&s.show_confprogress!==true);
+const vpnBadge=s=>!s.isSignedIn?VPN.signin:s.show_confprogress===true?VPN.wait:!s.core_running?VPN.off:coreOn(s)?VPN.on:VPN.wait;
 const dialWidthUnits=text=>[...text].reduce((n,ch)=>n+(/[0-9A-Z]/.test(ch)?62:/[a-z]/.test(ch)?53:/[ ,.]/.test(ch)?30:/[·…%/]/.test(ch)?50:100),0);
+const ERROR_BG='#B91C1C', ERROR_FG='#FEE2E2', ERROR_BORDER='#DC2626';
 const VPN_COLORS={
-  ON:['#1B5E43','#D6F8E7','#52D89B'],OFF:['#2A2F3A','#B9C2D0','#7A869A'],
-  연결중:['#4A3410','#FFE3AE','#F5B54A'],미실행:['#4A1F24','#FFD6D9','#F87171'],로그인:['#1E3A5F','#CFE3FF','#60A5FA']
+  연결됨:['#1B5E43','#D6F8E7','#52D89B'],미연결:['#2A2F3A','#B9C2D0','#7A869A'],
+  연결중:['#4A3410','#FFE3AE','#F5B54A'],미실행:[ERROR_BG,ERROR_FG,'#F87171'],로그인:['#1E3A5F','#CFE3FF','#60A5FA']
 };
 const DIAL_FONT="-apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', sans-serif";
 const XML={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 const xml=value=>String(value).replace(/[&<>"'\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/gu,ch=>XML[ch]??'�');
 const dialWidth=(text,size)=>dialWidthUnits(text)*size/100;
 const svgText=(value,x,y,size,weight,fill,anchor='start')=>`<text x="${x}" y="${y}" font-family="${DIAL_FONT}" font-size="${size}" font-weight="${weight}" fill="${fill}" text-anchor="${anchor}">${xml(value)}</text>`;
-function svgServerText(value,x,y,size,maxWidth){
-  const text=svgText(value,x,y,size,700,'#F5F8FC');
+function svgServerText(value,x,y,size,maxWidth,color='#F5F8FC'){
+  const text=svgText(value,x,y,size,700,color);
   // Leave a little room for renderers whose bold glyphs are wider than our estimate.
   const scale=Math.min(1,(maxWidth-8)/Math.max(1,dialWidth(value,size)));
   return scale===1?text:text.replace('<text ',`<text transform="translate(${x} 0) scale(${scale.toFixed(4)} 1) translate(-${x} 0)" `);
 }
 const CARD_GRADIENT='<defs><linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1E2534"/><stop offset="1" stop-color="#171C28"/></linearGradient></defs>';
-const card=(w,h,r)=>CARD_GRADIENT+`<rect x="2" y="2" width="${w}" height="${h}" rx="${r}" fill="url(#card)" stroke="#334155" stroke-width="1"/>`;
+const card=(w,h,r,border='#334155')=>CARD_GRADIENT+`<rect x="2" y="2" width="${w}" height="${h}" rx="${r}" fill="url(#card)" stroke="${border}" stroke-width="1"/>`;
 const pingColor=rtt=>rtt===undefined?'#8A94A6':rtt<150?'#7FE3A3':rtt<300?'#F5C06A':'#F08A8A';
 const dataImage=svg=>'data:image/svg+xml;base64,'+Buffer.from(svg,'utf8').toString('base64');
 function renderDial({vpn,apply,server,rtt,country}){
   const [vpnBg,vpnFg,dot]=VPN_COLORS[vpn];
-  const [applyBg,applyFg]=apply==='적용됨'?['#17406B','#BFDDFF']:apply==='선택'?['#2A2F3A','#C3CBD8']:
-    (/^연결 \d+%$/.test(apply)||['적용 중','해제 중','처리 중'].includes(apply))?['#4A3410','#FFE3AE']:['#4A1F24','#FFD6D9'];
+  const [applyBg,applyFg]=apply==='선택'?['#2A2F3A','#C3CBD8']:
+    (/^연결 \d+%$/.test(apply)||['적용 중','해제 중','처리 중'].includes(apply))?['#4A3410','#FFE3AE']:[ERROR_BG,ERROR_FG];
   const pillWidth=text=>Math.min(92,Math.max(48,dialWidth(text,13)+24));
   const left=pillWidth(vpn),right=pillWidth(apply),rightX=192-right,baseline=+(20+13*.35).toFixed(2);
   const pill=(x,w,bg)=>`<rect x="${x}" y="8" width="${w}" height="24" rx="12" fill="${bg}"/>`;
   return '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'+
     card(196,96,10)+
     `<g id="vpn">${pill(8,left,vpnBg)}<circle cx="19" cy="20" r="3.5" fill="${dot}"/>${svgText(vpn,26,baseline,13,700,vpnFg)}</g>`+
-    `<g id="apply">${pill(rightX,right,applyBg)}${svgText(apply,192-right/2,baseline,13,700,applyFg,'middle')}</g>`+
+    (apply==='적용됨'?'':`<g id="apply">${pill(rightX,right,applyBg)}${svgText(apply,192-right/2,baseline,13,700,applyFg,'middle')}</g>`)+
     `<g id="server">${svgServerText(server.value,14,+(52+server.size*.35).toFixed(2),server.size,180)}</g>`+
     `<g id="ping">${svgText(rtt===undefined?'-':Math.round(rtt)+'ms',14,90,20,700,pingColor(rtt))}</g>`+
     `<g id="country">${svgText(country,186,90,14,600,'#90CCE3','end')}</g></svg>`;
@@ -180,13 +185,13 @@ function fitSvgLabel(value,maxWidth,minSize,maxSize){
   }
   return {value:short.trimEnd()+'…',size};
 }
-const keyCard=body=>'<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'+card(140,140,16)+body+'</svg>';
+const keyCard=(body,border)=>'<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'+card(140,140,16,border)+body+'</svg>';
 function renderCreditKey(amount){
   const {value,size}=fitSvgLabel(amount,124,20,30);
   const coin='<g id="coin"><circle cx="72" cy="44" r="17" fill="#F2C14E"/><circle cx="72" cy="44" r="11" fill="#D9A63C"/><path d="M 61,41 A 12,12 0 0 1 69,33" fill="none" stroke="#FFE8A5" stroke-width="2" stroke-linecap="round"/></g>';
   return keyCard(coin+`<g id="amount">${svgText(value,72,116,size,700,'#F5F8FC','middle')}</g>`);
 }
-function renderServerKey({name,country,rtt,offline=false,wrap=true}){
+function renderServerKey({name,country,rtt,offline=false,error=offline,wrap=true}){
   let lines=[name];
   if(wrap&&[...name].length>=6&&name.includes(' ')&&!['서버 없음','자동 선택'].includes(name)&&dialWidth(name,30)>120){
     const dot=name.indexOf(' · ');
@@ -199,12 +204,12 @@ function renderServerKey({name,country,rtt,offline=false,wrap=true}){
   }
   const server=lines.map((line,i)=>{
     const {value,size}=fitSvgLabel(line,120,20,lines.length===1?30:28);
-    return svgServerText(value,12,lines.length===1?77:56+i*40,size,120);
+    return svgServerText(value,12,lines.length===1?77:56+i*40,size,120,error&&!offline?ERROR_FG:undefined);
   }).join('');
   const status='런처 미실행', width=dialWidth(status,14)+16;
-  const bottom=offline?`<g id="offline"><rect x="12" y="104" width="${width}" height="24" rx="12" fill="#4A1F24"/>${svgText(status,12+width/2,120.9,14,700,'#FFD6D9','middle')}</g>`:
+  const bottom=offline?`<g id="offline"><rect x="12" y="104" width="${width}" height="24" rx="12" fill="${ERROR_BG}"/>${svgText(status,12+width/2,120.9,14,700,ERROR_FG,'middle')}</g>`:
     `<g id="ping">${svgText(ping({rtt}),12,126,26,700,pingColor(rtt))}</g>`;
-  return keyCard(`<g id="country">${svgText(country,12,26,22,600,'#90CCE3')}</g><g id="server">${server}</g>${bottom}`);
+  return keyCard(`<g id="country">${svgText(country,12,26,22,600,'#90CCE3')}</g><g id="server">${server}</g>${bottom}`,error?ERROR_BORDER:undefined);
 }
 function clean(x){return String(x??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim();}
 function nodeLocation(value){
@@ -291,42 +296,82 @@ function creditAmount(value,currency){
   if(['JPY','CNY'].includes(currency))return negative+'¥'+amount;
   return negative+amount+' '+currency;
 }
+const progressNumber=n=>(typeof n==='number'||typeof n==='string'&&n.trim())&&Number.isFinite(Number(n))&&Number(n)>=0?Number(n):null;
 function progressPercent(p){
-  const total=Number(p?.total), n=Number(p?.count);
-  return Number.isFinite(n)&&total>0?Math.max(0,Math.min(99,Math.floor(n/total*100))):null;
+  const total=progressNumber(p?.total), count=progressNumber(p?.count);
+  if(total===0)return 100;
+  return total!==null&&count!==null?Math.min(100,Math.floor(count/total*100)):null;
 }
 const KEY_ERROR={OFFLINE:'런처\n미실행',SIGNIN:'로그인\n필요'};
 function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,waitMs=60000,noticeMs=4000}={}){
-  const contexts=new Map();let busy=false, stateJob, dataJob;
+  const contexts=new Map();let busy=false, stateJob, dataJob, progressJob, startUnconfirmed=false;
   let publicCountries, publicUntil=-Infinity, retryCountriesAt=-Infinity, countriesJob;
-  let data={user:null,rtts:[],stamp:-Infinity,mode:null}, rttStamp=-Infinity;
+  let data={user:null,rtts:[],stamp:-Infinity,statusKey:null}, rttStamp=-Infinity;
   let disposed=false;
   const active=c=>!disposed&&contexts.get(c.id)===c;
   function emit(c,event,payload){if(active(c))send({event,context:c.id,...(payload?{payload}:{})});}
   function keyTitle(c,title){emit(c,'setTitle',{title,target:0});}
   function keyImage(c,svg){emit(c,'setImage',{image:dataImage(svg),target:0});keyTitle(c,'');}
   const getState=()=>stateJob??(stateJob=api.status().finally(()=>{stateJob=null;}));
-  async function getData(s,force=false){
-    if(!s.isSignedIn){data={user:null,rtts:[],stamp:-Infinity,mode:null};rttStamp=-Infinity;throw new Fault('SIGNIN');}
-    const t=now();
-    if(dataJob)return dataJob;
-    const askUser=force||!data.user||s.item_conf_mode!==data.mode||t-data.stamp>=15000;
-    const askRtt=force||t-rttStamp>=15000;
+  const getProgress=()=>progressJob??(progressJob=api.local(PROGRESS).catch(()=>null).finally(()=>{progressJob=null;}));
+  async function observeCore(s){
+    if(!s.core_running&&s.show_confprogress!==true&&!busy)startUnconfirmed=false;
+    let vpn=vpnBadge(s);
+    if(vpn===VPN.on&&startUnconfirmed)vpn=VPN.wait;
+    const percent=vpn===VPN.wait?progressPercent(await getProgress()):null;
+    if(vpn===VPN.wait&&startUnconfirmed&&!busy&&coreOn(s)&&percent===100){
+      startUnconfirmed=false;vpn=VPN.on;
+    }
+    return {vpn,percent};
+  }
+  async function getData(s,view,force=false){
+    const statusKey=JSON.stringify([s.core_running,s.show_confprogress===true,s.item_conf_mode,view.vpn===VPN.on]);
+    while(dataJob){
+      const shared=await dataJob;
+      if(shared.statusKey===statusKey)return shared;
+    }
+    const t=now(), changed=statusKey!==data.statusKey;
+    const askUser=force||!data.user||changed||t-data.stamp>=USER_DATA_TTL_MS;
+    const askRtt=force||changed||t-rttStamp>=15000;
     if(!askUser&&!askRtt)return data;
     dataJob=(async()=>{
       const [user,rtt]=await Promise.all([askUser?api.user(s):data.user,askRtt?api.local(RTT).catch(()=>null):null]);
       if(askRtt)rttStamp=t;
-      data={user,stamp:askUser?t:data.stamp,mode:s.item_conf_mode,rtts:askRtt?(Array.isArray(rtt?.rtts)?rtt.rtts:[]):data.rtts};
+      data={user,stamp:askUser?t:data.stamp,statusKey,rtts:askRtt?(Array.isArray(rtt?.rtts)?rtt.rtts:[]):data.rtts};
       return data;
     })().finally(()=>{dataJob=null;});
     return dataJob;
   }
+  function followRelay(c,sid){
+    if(sid>0){c.preview=sid;c.pinnedSid=sid;}
+    else c.pinnedSid=undefined;
+  }
+  function renderSnapshot(c,view,rows,target,sid){
+    if(!active(c)||c.changing)return;
+    if(c.action===UUID.server){
+      const n=rows.find(x=>x.sid===sid);
+      const name=n?keyServerName(n):sid===-1?(target?'자동 선택':'서버 없음'):'서버 '+sid;
+      c.keyCountry=badgeCountry(n?.country||'ALL');
+      c.keyName=name;
+      keyImage(c,renderServerKey({name,country:c.keyCountry,rtt:n?.rtt,wrap:Boolean(n)}));
+      return;
+    }
+    const changed=c.applied!==sid, goingOn=view.vpn===VPN.on&&c.vpn!==VPN.on;
+    const recentlyRotated=now()-(c.lastRotate??-Infinity)<ROTATE_GRACE_MS;
+    if(goingOn||changed&&(view.vpn===VPN.on||!recentlyRotated||c.preview===c.applied))followRelay(c,sid);
+    c.nodes=rows;c.applied=sid;c.vpn=view.vpn;
+    c.statusProgress=view.vpn===VPN.wait&&view.percent!==null?'연결 '+view.percent+'%':null;
+    if(c.routePending){c.progress=null;c.routePending=false;}
+    feedback(c);
+    if(c.piOpen)pi(c);
+  }
   function feedback(c){
     const rows=choices(c.nodes,c.settings);
-    if(!rows.some(x=>x.sid===c.preview))c.preview=rows.some(x=>x.sid===c.applied)?c.applied:rows[0]?.sid;
-    const n=rows.find(x=>x.sid===c.preview);
+    const pinned=c.pinnedSid>0&&c.pinnedSid===c.preview&&c.preview===c.applied;
+    if(!pinned&&!rows.some(x=>x.sid===c.preview))c.preview=rows.some(x=>x.sid===c.applied)?c.applied:rows[0]?.sid;
+    const n=rows.find(x=>x.sid===c.preview)||(pinned?(c.nodes.find(x=>x.sid===c.preview)||{sid:c.preview,location:'서버 '+c.preview}):undefined);
     const apply=c.vpn===VPN.offline?DIAL_ERROR.OFFLINE:
-      (c.notice||c.progress||(n&&n.sid===c.applied?'적용됨':'선택'));
+      (c.notice||c.progress||c.statusProgress||(n&&n.sid===c.applied?'적용됨':'선택'));
     const svg=renderDial({vpn:c.vpn,apply,server:dialServerName(n),rtt:n?.rtt,country:badgeCountry(c.settings.country)});
     if(svg===c.lastSvg)return;
     c.lastSvg=svg;
@@ -357,7 +402,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     if(c.action===UUID.relay)showDialError(c,e);
     else if(c.action===UUID.toggle)keyTitle(c,KEY_ERROR[code]||'연결\n실패');
     else if(c.action===UUID.credit)keyImage(c,renderCreditKey('—'));
-    else if(c.action===UUID.server)keyImage(c,renderServerKey({name:code==='OFFLINE'?(c.keyName||'서버 없음'):(LABEL[code]||'요청 실패'),country:c.keyCountry||'전체',offline:code==='OFFLINE',wrap:code==='OFFLINE'&&Boolean(c.keyName)}));
+    else if(c.action===UUID.server)keyImage(c,renderServerKey({name:code==='OFFLINE'?(c.keyName||'서버 없음'):(LABEL[code]||'요청 실패'),country:c.keyCountry||'전체',offline:code==='OFFLINE',error:true,wrap:code==='OFFLINE'&&Boolean(c.keyName)}));
   }
   async function refresh(c,force=false){
     if(!active(c)||c.changing)return;
@@ -365,35 +410,32 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const run=(async()=>{
       const s=await (c.action===UUID.credit?api.status():getState());
       if(!active(c)||c.changing)return;
-      if(c.action===UUID.relay){
-        c.vpn=vpnBadge(s);
-        if(!s.isSignedIn){feedback(c);return;}
-      }
-      if(!s.isSignedIn)throw new Fault('SIGNIN');
-      if(c.action===UUID.toggle){
-        const image=!s.core_running?'off':s.core_ready&&s.client_ready?'on':'wait';
-        const progress=image==='wait'?progressPercent(await api.local('/do/getconfprogress').catch(()=>null)):null;
-        if(active(c)&&!c.changing)keyTitle(c,progress===null?'':progress+'%');
-        return;
+      if(!s.isSignedIn){
+        if(c.action===UUID.relay){c.vpn=VPN.signin;c.statusProgress=null;feedback(c);return;}
+        throw new Fault('SIGNIN');
       }
       if(c.action===UUID.credit){
         const u=await api.user(s,CREDIT_QUERY);
         if(active(c))keyImage(c,renderCreditKey(creditAmount(u.payCredits,u.payCurrency)));
         return;
       }
-      const f=await getData(s,force);
+      const view=await observeCore(s);
+      if(!active(c)||c.changing)return;
+      if(c.action===UUID.toggle){
+        keyTitle(c,view.vpn===VPN.wait?(view.percent===null?'연결중':view.percent+'%'):'');
+        return;
+      }
+      // Keep the VPN label fresh even when the separate central lookup is slow.
+      if(c.action===UUID.relay&&c.applied!==undefined&&view.vpn!==VPN.on){
+        c.vpn=view.vpn;
+        c.statusProgress=view.vpn===VPN.wait&&view.percent!==null?'연결 '+view.percent+'%':null;
+        feedback(c);
+      }
+      const f=await getData(s,view,force);
       if(!active(c)||c.changing)return;
       const rows=relays(f.user,f.rtts), {target}=selected(s,f.user), sid=Number(target?.confSidfrom??-1);
-      if(c.action===UUID.server){
-        const n=rows.find(x=>x.sid===sid);
-        const name=n?keyServerName(n):sid===-1?(target?'자동 선택':'서버 없음'):'서버 '+sid;
-        c.keyCountry=badgeCountry(n?.country||'ALL');
-        c.keyName=name;
-        keyImage(c,renderServerKey({name,country:c.keyCountry,rtt:n?.rtt,wrap:Boolean(n)}));
-      }else{
-        c.nodes=rows;c.applied=sid;
-        feedback(c);
-        if(c.piOpen)pi(c);
+      for(const peer of contexts.values()){
+        if(peer.action===UUID.relay||peer.action===UUID.server)renderSnapshot(peer,view,rows,target,sid);
       }
     })();
     c.refreshing=run;
@@ -412,8 +454,10 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
   }
   function renderCore(c,start,s,percent=0){
     if(c.action===UUID.relay){
-      c.vpn=s?vpnBadge(s):VPN.wait;
+      c.vpn=s?(start?VPN.on:VPN.off):VPN.wait;
       c.progress=s?null:start?'연결 '+percent+'%':'해제 중';
+      c.statusProgress=null;
+      if(s&&start)followRelay(c,c.applied);
       feedback(c);
     }else if(s)keyTitle(c,'');
     else keyTitle(c,start?percent+'%':'');
@@ -423,7 +467,9 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     renderCore(c,start);
     const r=await api.local('/do/mudfish/'+(start?'start':'stop'),'POST');
     if(!(start?[200,201]:[200]).includes(Number(r?.status)))throw new Fault('REJECT');
+    startUnconfirmed=start;
     const until=now()+waitMs;
+    let percent=0;
     while(active(c)&&now()<until){
       await sleep(c,Math.min(pollMs,Math.max(0,until-now())));
       if(!active(c))return;
@@ -431,7 +477,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       if(remaining<=0)break;
       let timer;
       const [s2,progress]=await Promise.race([
-        Promise.all([api.status(),start?api.local('/do/getconfprogress').catch(()=>null):null]),
+        Promise.all([api.status(),start?getProgress():null]),
         new Promise(resolve=>{
           timer=setTimeout(()=>resolve([]),remaining);
           c.sleeps.set(timer,()=>resolve([]));
@@ -440,8 +486,12 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       if(!active(c))return;
       if(!s2)break;
       if(!s2.isSignedIn)throw new Fault('SIGNIN');
-      if(start?s2.core_running&&s2.core_ready&&s2.client_ready:!s2.core_running){renderCore(c,start,s2);return;}
-      renderCore(c,start,null,progressPercent(progress)??0);
+      const sample=progressPercent(progress);
+      if(start?coreOn(s2)&&sample===100:!s2.core_running){
+        startUnconfirmed=false;renderCore(c,start,s2);return;
+      }
+      percent=sample??percent;
+      renderCore(c,start,null,percent);
     }
     if(active(c)){
       if(c.action===UUID.relay)throw new Fault('TIME');
@@ -511,15 +561,21 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       c.applied=sid;
       if(!active(c))return;
       if(s.core_running){
-        const r=await api.local('/do/rt/refresh');
-        if(r?.status!==undefined)check(r);
-        c.progress=null;
+        try{
+          const r=await api.local(ROUTE_REFRESH);
+          if(r?.status!==undefined)check(r);
+          c.progress=null;
+        }catch{
+          // The central selection is saved. Let the next status read report routing.
+          c.routePending=true;
+          c.vpn=VPN.wait;
+        }
         feedback(c);
       }else{
         try{await startCore(c);}catch(e){if(codeOf(e)!=='TIME')c.vpn=vpnBadge(s);throw e;}
       }
     }catch(e){
-      if(savedCentrally){data.stamp=-Infinity;throw new Fault('PARTIAL');}
+      if(savedCentrally){data.stamp=-Infinity;if(codeOf(e)!=='TIME')throw new Fault('PARTIAL');}
       throw e;
     }
   }
@@ -532,7 +588,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const before=c.vpn;
     try{await fn();}catch(e){
       if(active(c)){
-        if(dial){c.progress=null;if(c.vpn===VPN.wait&&before!==VPN.wait)c.vpn=before;}
+        if(dial){c.progress=null;if(c.vpn===VPN.wait&&before!==VPN.wait&&!(codeOf(e)==='TIME'&&startUnconfirmed))c.vpn=before;}
         error(c,e);
       }
     }finally{busy=false;c.changing=false;}
@@ -564,8 +620,13 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const pending=refreshCountries();
     if(pending){await pending;if(c.piOpen)pi(c);}
   }
+  function updateSettings(c,value){
+    const next=settings({...c.settings,...value});
+    if(next.country!==c.settings.country||next.preferred!==c.settings.preferred)c.pinnedSid=undefined;
+    c.settings=next;
+  }
   function save(c,value){
-    c.settings=settings({...c.settings,...value});
+    updateSettings(c,value);
     emit(c,'setSettings',c.settings);
     feedback(c);pi(c);
   }
@@ -578,7 +639,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       if(c)disposeContext(c);
       c={id,action,settings:settings(payload.settings),nodes:[],sleeps:new Map(),vpn:VPN.offline};
       contexts.set(id,c);
-      if(timers){c.timer=setInterval(()=>{void refresh(c);},action===UUID.credit?60000:3000);c.timer.unref?.();}
+      if(timers){c.timer=setInterval(()=>{void refresh(c);},action===UUID.credit?60000:action===UUID.relay||action===UUID.server?RELAY_POLL_MS:3000);c.timer.unref?.();}
       if(action===UUID.relay){
         emit(c,'setTriggerDescription',RELAY_TRIGGERS);
         emit(c,'getSettings');
@@ -592,7 +653,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     if(msg.event==='keyUp'||msg.event==='dialUp')return;
     if(c.action!==UUID.relay)return;
     if(msg.event==='didReceiveSettings'){
-      c.settings=settings({...c.settings,...payload.settings});feedback(c);pi(c);return;
+      updateSettings(c,payload.settings);feedback(c);pi(c);return;
     }
     if(msg.event==='propertyInspectorDidAppear'){await openPi(c);return;}
     if(msg.event==='propertyInspectorDidDisappear'){c.piOpen=false;return;}
@@ -606,11 +667,15 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     }
     if(c.changing)return;
     if(msg.event==='dialRotate'){
+      const ticks=Number(payload.ticks);
+      if(!Number.isInteger(ticks)||!ticks)return;
       const rows=choices(c.nodes,c.settings);
-      if(!rows.length)return;
-      const i=Math.max(0,rows.findIndex(n=>n.sid===c.preview)), ticks=Number(payload.ticks);
-      if(!Number.isInteger(ticks))return;
-      c.preview=rows[((i+ticks)%rows.length+rows.length)%rows.length].sid;
+      const index=rows.findIndex(n=>n.sid===c.preview);
+      c.lastRotate=now();c.pinnedSid=undefined;
+      if(rows.length){
+        const next=(index<0?(ticks>0?-1:0):index)+ticks;
+        c.preview=rows[(next%rows.length+rows.length)%rows.length].sid;
+      }
       feedback(c);return;
     }
     if(msg.event==='dialDown'||(msg.event==='touchTap'&&!payload.hold)){await mutate(c,()=>dialPress(c,c.preview));}

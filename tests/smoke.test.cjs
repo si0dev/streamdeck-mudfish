@@ -12,8 +12,8 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function message(event,action='toggle',payload={},context='unit-'+action){return {event,context,action:prefix+action,payload};}
 async function listen(server){await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});return server.address().port;}
 function cleanUp(t,sv){t.after(()=>{sv.closeAllConnections?.();sv.close();});}
-async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silentInitially=false,publicFixture={staticnodes:clone(catalog)},...options}={}){
-  let s=state(initial),silent=silentInitially,failStart=0,stallStart=false,failDb=false,stopStarted=false,startStarted=false,checks=0,failCentral=false,failRefresh=false;
+async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silentInitially=false,routeBody,routeLag=0,progressPlan,readyAfter=2,publicFixture={staticnodes:clone(catalog)},...options}={}){
+  let s=state(initial),silent=silentInitially,failStart=0,stallStart=false,failDb=false,stopStarted=false,startStarted=false,checks=0,progressChecks=0,failCentral=false,failRefresh=false;
   const calls=[], event=[];
   let publicReply=publicFixture, publicFailure=false;
   const u={simpleConf:{adnmode:0,confSidfrom:1,confSidto:-1},progConf:{mudfishFullvpnSid:0},staticNodes:clone(catalog),
@@ -42,19 +42,32 @@ async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silen
         switch(req.url){
           case '/do/mudrun/status':
             if(silent)return;
-            if(startStarted&&!stallStart&&++checks>=2)Object.assign(s,{core_running:true,core_ready:true,client_ready:true});
+            if(startStarted&&!stallStart&&++checks>=readyAfter)Object.assign(s,{core_running:true,core_ready:true,client_ready:true});
             if(stopStarted)s=state({item_conf_mode:s.item_conf_mode});
             out=s;break;
-          case '/do/getconfprogress':out=progress;break;
+          case '/do/getconfprogress':
+            if(startStarted){
+              progressChecks++;
+              if(progressPlan){
+                const sample=progressPlan[Math.min(progressChecks-1,progressPlan.length-1)];
+                if(sample===null)res.statusCode=503;
+                else out=sample;
+              }else out=!stallStart&&progressChecks>=2?{count:4,total:4}:progress;
+            }else out=progress;
+            break;
           case '/do/mudfish/start':
             assert.equal(req.headers['content-length'],'0');
-            if(failStart){if(failStart===2)res.statusCode=409;out.status=409;}else{startStarted=true;stopStarted=false;checks=0;out.status=201;}
+            if(failStart){if(failStart===2)res.statusCode=409;out.status=409;}else{startStarted=true;stopStarted=false;checks=0;progressChecks=0;out.status=201;}
             break;
           case '/do/mudfish/stop':
             assert.equal(req.headers['content-length'],'0');stopStarted=true;startStarted=false;break;
           case '/do/rtt/staticnodes':out={rtts:samples};break;
           case '/do/db/simple_conf':case '/do/db/item_conf':if(failDb){res.statusCode=409;out={unused:'history table not available'};}break;
-          case '/do/rt/refresh':if(failRefresh)out.status=409;break;
+          case '/do/rt/refresh':
+            if(routeLag)await pause(routeLag);
+            if(failRefresh)out.status=409;
+            else if(routeBody!==undefined){res.end(routeBody);return;}
+            break;
           default:assert.fail('Unexpected local route');
         }
       }
@@ -149,7 +162,7 @@ test('dial rotate is cached, PI country and other settings exchange',async t=>{
   const o=await mock(t);await o.p.handle(message('willAppear','relay'));assert.equal(lastDial(o).ping.value,'38ms');
   const old=o.calls.length;
   await o.p.handle(message('dialRotate','relay',{ticks:1}));assert.equal(lastDial(o).ping.value,'-');
-  await o.p.handle(message('dialRotate','relay',{ticks:-1}));assert.equal(lastDial(o).apply.value,'적용됨');
+  await o.p.handle(message('dialRotate','relay',{ticks:-1}));assert.equal(lastDial(o).apply,undefined);
   for(const [country,label] of [['JP','일본'],['ALL','전체'],['KR','한국']]){
     await o.p.handle(message('sendToPlugin','relay',{type:'settings',settings:{country}}));
     assert.equal(lastDial(o).country,label);
@@ -170,7 +183,7 @@ test('simple save, local history, route refresh ordered and distinct field casin
   assert.deepEqual(calls.map(x=>x.path),['/simple/conf','/do/db/simple_conf','/do/rt/refresh']);
   assert.deepEqual(calls[0].data,{adnMode:0,sidFrom:2,adnSidFrom:-1,adnSidTo:-1});
   assert.deepEqual(calls[0].data,calls[1].data);
-  assert.equal(lastDial(o).apply.value,'적용됨');
+  assert.equal(lastDial(o).apply,undefined);
 });
 test('item save preserves latest fields and orders local before central',async t=>{
   const o=await mock(t,{item_conf_mode:'detailed'});
@@ -195,10 +208,10 @@ test('2-hop modes, Full VPN and failed first save do not continue writing',async
 });
 test('A: local record HTTP 409 in simple and item still reaches route refresh',async t=>{
   for(const mode of ['simple','detailed']){
-    const o=await mock(t,{core_running:true,item_conf_mode:mode});o.failDb();
+    const o=await mock(t,{...on,item_conf_mode:mode});o.failDb();
     await o.p.handle(message('willAppear','relay'));await o.p.handle(message('dialRotate','relay',{ticks:-1}));await o.p.handle(message('dialDown','relay'));
     assert.deepEqual(writers(o).map(x=>x.path),mode==='simple'?['/simple/conf','/do/db/simple_conf','/do/rt/refresh']:['/do/db/item_conf','/item/conf','/do/rt/refresh']);
-    assert.equal(lastDial(o).apply.value,'적용됨');
+    assert.equal(lastDial(o).apply,undefined);
     console.log('A: '+mode+' local history HTTP 409 -> refresh called after central success');
   }
 });
@@ -250,12 +263,15 @@ test('item mode: central save failure must not refresh even if history ran',asyn
   assert.deepEqual(writers(o).map(x=>x.path),['/do/db/item_conf','/item/conf']);
   console.log('A: central failure -> refresh skipped');
 });
-test('a real refresh failure after central success is reported as partial',async t=>{
-  const o=await mock(t,{core_running:true});o.failRefresh();
-  await o.p.handle(message('willAppear','relay'));await o.p.handle(message('dialRotate','relay',{ticks:-1}));await o.p.handle(message('dialDown','relay'));
-  assert.deepEqual(writers(o).map(x=>x.path),['/simple/conf','/do/db/simple_conf','/do/rt/refresh']);
-  assert.equal(lastDial(o).apply.value,'저장 실패');
+test('a route failure after central success defers to status without reporting a save failure',async t=>{
+  const o=await mock(t,on);o.failRefresh();
+  await dial(o,'willAppear');await dial(o,'dialRotate',{ticks:-1});await dial(o,'dialDown');
+  assert.deepEqual(paths(o),['/simple/conf','/do/db/simple_conf','/do/rt/refresh']);
+  assert.equal(lastDial(o).apply.value,'적용 중');assert.equal(o.u.simpleConf.confSidfrom,2);
+  await o.p.handle(message('willAppear','server'));
+  assert.equal(lastDial(o).apply,undefined);
 });
+
 test('B: local deadline expires but equally slow central response succeeds',async t=>{
   const slow=http.createServer((req,res)=>{const timer=setTimeout(()=>{
     res.setHeader('content-type','application/json');res.end('{"status":200}');
@@ -305,7 +321,7 @@ test('104-01: single manifest pixmap gives all five visible elements and no layo
   await dial(o,'sendToPlugin',{type:'settings',settings:{country:'JP'}});
   assert.deepEqual(Object.keys(lastDial(o)).sort(),dialKeys);
   assert.equal(lastDial(o).country,'일본');
-  assert.deepEqual(lastDial(o).vpn,{value:'OFF',background:'#2A2F3A',color:'#B9C2D0',font:{size:13}});
+  assert.deepEqual(lastDial(o).vpn,{value:'미연결',background:'#2A2F3A',color:'#B9C2D0',font:{size:13}});
   assert.equal(o.event.filter(x=>x.event==='setFeedbackLayout').length,0);
 });
 test('103-02: legacy size from saved settings and PI is ignored; never persisted again',async t=>{
@@ -321,7 +337,7 @@ test('102-03: same relay / OFF → START only → progress → ON',async t=>{
   const o=await mock(t);await dial(o,'willAppear');await dial(o,'dialDown');
   assert.deepEqual(paths(o),['/do/mudfish/start']);
   assert.ok(o.event.some(x=>fromFeedback(x.payload)?.apply?.value==='연결 50%'&&fromFeedback(x.payload).vpn.value==='연결중'));
-  assert.equal(lastDial(o).vpn.value,'ON');assert.equal(lastDial(o).apply.value,'적용됨');
+  assert.equal(lastDial(o).vpn.value,'연결됨');assert.equal(lastDial(o).apply,undefined);
 });
 test('102-04: same relay / ON → STOP only → OFF, keypad not touched directly',async t=>{
   const o=await mock(t,on);await o.p.handle(message('willAppear'));await dial(o,'willAppear');
@@ -329,27 +345,27 @@ test('102-04: same relay / ON → STOP only → OFF, keypad not touched directly
   assert.deepEqual(paths(o),['/do/mudfish/stop']);
   assert.ok(o.event.slice(from).every(x=>x.context==='unit-relay'));
   assert.ok(o.event.some(x=>fromFeedback(x.payload)?.apply?.value==='해제 중'));
-  assert.equal(lastDial(o).vpn.value,'OFF');assert.equal(lastDial(o).apply.value,'적용됨');
+  assert.equal(lastDial(o).vpn.value,'미연결');assert.equal(lastDial(o).apply,undefined);
 });
 test('102-05: other relay / OFF → save, history, START → applied sid',async t=>{
   const o=await mock(t);await dial(o,'willAppear');await dial(o,'dialRotate',{ticks:-1});await dial(o,'dialDown');
   assert.deepEqual(paths(o),['/simple/conf','/do/db/simple_conf','/do/mudfish/start']);
   assert.equal(o.u.simpleConf.confSidfrom,2);
-  assert.equal(lastDial(o).vpn.value,'ON');assert.equal(lastDial(o).apply.value,'적용됨');
+  assert.equal(lastDial(o).vpn.value,'연결됨');assert.equal(lastDial(o).apply,undefined);
   assert.ok(o.event.some(x=>fromFeedback(x.payload)?.apply?.value==='적용 중'));
   await dial(o,'dialDown');
-  assert.equal(lastDial(o).vpn.value,'OFF');assert.equal(paths(o).at(-1),'/do/mudfish/stop');
+  assert.equal(lastDial(o).vpn.value,'미연결');assert.equal(paths(o).at(-1),'/do/mudfish/stop');
   assert.equal(paths(o).filter(x=>x==='/simple/conf').length,1);
 });
 test('102-06: other relay / ON → save, history, refresh (no START)',async t=>{
   const o=await mock(t,on);await dial(o,'willAppear');await dial(o,'dialRotate',{ticks:-1});await dial(o,'dialDown');
   assert.deepEqual(paths(o),['/simple/conf','/do/db/simple_conf','/do/rt/refresh']);
-  assert.equal(lastDial(o).vpn.value,'ON');assert.equal(lastDial(o).apply.value,'적용됨');
+  assert.equal(lastDial(o).vpn.value,'연결됨');assert.equal(lastDial(o).apply,undefined);
 });
 test('102-07: 2-hop blocks writes; error goes only in apply',async t=>{
   const o=await mock(t);o.u.simpleConf.adnmode=1;await dial(o,'willAppear');await dial(o,'dialDown');
   assert.deepEqual(paths(o),[]);assert.equal(lastDial(o).apply.value,'2홉 미지원');assert.equal(lastDial(o).server.value,'Seoul · KT');
-  assert.equal(lastDial(o).apply.background,'#4A1F24');
+  assert.equal(lastDial(o).apply.background,'#B91C1C');
 });
 test('102-08: Full VPN local guard blocks everything after status; central guard read-only',async t=>{
   for(const local of [true,false]){
@@ -371,7 +387,7 @@ test('102-10: unresponsive loopback launcher → offline, status only',async t=>
   const port=await listen(hung);assert.notEqual(port,8282);cleanUp(t,hung);
   const event=[], p=createPlugin({send:x=>event.push(x),api:makeApi({base:'http://127.0.0.1:'+port}),timers:false});
   t.after(p.close);await dial({p},'willAppear');
-  assert.deepEqual(lastDial({event}).vpn,{value:'미실행',background:'#4A1F24',color:'#FFD6D9',font:{size:13}});
+  assert.deepEqual(lastDial({event}).vpn,{value:'미실행',background:'#B91C1C',color:'#FEE2E2',font:{size:13}});
   assert.equal(lastDial({event}).apply.value,'런처 미실행');
   assert.deepEqual(got,['/do/mudrun/status']);
 });
@@ -380,10 +396,10 @@ test('102-11: start JSON/HTTP 409 → temporary failure, saved sid survives re-r
     const o=await mock(t,{}, {noticeMs:60});o.failStart(httpCode);
     await dial(o,'willAppear');await dial(o,'dialRotate',{ticks:-1});await dial(o,'dialDown');
     assert.equal(lastDial(o).apply.value,'저장 실패');assert.equal(lastDial(o).server.value,'Busan · AWS');
-    assert.equal(o.u.simpleConf.confSidfrom,2);assert.equal(lastDial(o).vpn.value,'OFF');
+    assert.equal(o.u.simpleConf.confSidfrom,2);assert.equal(lastDial(o).vpn.value,'미연결');
     assert.deepEqual(paths(o),['/simple/conf','/do/db/simple_conf','/do/mudfish/start']);
     const n=o.calls.filter(x=>x.path==='/graphql').length;
-    await waitFor(()=>o.calls.filter(x=>x.path==='/graphql').length>n&&lastDial(o).apply.value==='적용됨');
+    await waitFor(()=>o.calls.filter(x=>x.path==='/graphql').length>n&&lastDial(o).apply===undefined);
     assert.equal(lastDial(o).server.value,'Busan · AWS');assert.equal(o.u.simpleConf.confSidfrom,2);
   }
 });
@@ -398,15 +414,15 @@ test('104-12: one 200×100 pixmap, SVG Data URI and no external launch code',asy
   const payload=o.event.filter(e=>e.event==='setFeedback').at(-1).payload;
   assert.deepEqual(Object.keys(payload),['canvas']);assert.match(payload.canvas,/^data:image\/svg\+xml;base64,/);
   const svg=svgOf(payload);
-  assert.equal(svg,renderDial({vpn:'OFF',apply:'적용됨',server:dialServerName(nodeLocation('KR Asia (Seoul - KT)')),rtt:37.8,country:'한국'}));
+  assert.equal(svg,renderDial({vpn:'미연결',apply:'적용됨',server:dialServerName(nodeLocation('KR Asia (Seoul - KT)')),rtt:37.8,country:'한국'}));
   assert.match(svg,/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" width="200" height="100" viewBox="0 0 200 100">/);
   assert.doesNotMatch(svg,/<(?:image|foreignObject)\b|\bhref=|@font-face|dominant-baseline/i);
 });
 test('102-13: rotation only changes selection badge and performs zero HTTP',async t=>{
   const o=await mock(t);await dial(o,'willAppear');o.calls.length=0;
-  assert.equal(lastDial(o).apply.value,'적용됨');await dial(o,'dialRotate',{ticks:1});
+  assert.equal(lastDial(o).apply,undefined);await dial(o,'dialRotate',{ticks:1});
   assert.equal(lastDial(o).apply.value,'선택');assert.equal(lastDial(o).apply.background,'#2A2F3A');
-  await dial(o,'dialRotate',{ticks:-1});assert.equal(lastDial(o).apply.value,'적용됨');
+  await dial(o,'dialRotate',{ticks:-1});assert.equal(lastDial(o).apply,undefined);
   assert.deepEqual(o.calls,[]);
 });
 test('102-14: credit action KRW, manual refresh and fresh authorization read',async t=>{
@@ -446,7 +462,7 @@ test('104-16: toggle never sets an image, and wait shows a percentage only',asyn
 test('102-17: four distinct actions and every declared image, including login and coin, is packaged at both scales',()=>{
   const root=path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin');
   const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.1.0.0');
+  assert.equal(m.Version,'1.1.1.0');
   assert.deepEqual(m.OS,[{Platform:'mac',MinimumVersion:'12'},{Platform:'windows',MinimumVersion:'10'}]);
   assert.deepEqual(m.Actions.map(a=>a.UUID).sort(),['credit','relay','server','toggle'].map(x=>prefix+x));
   assert.equal(m.Actions[0].States[0].FontSize,10);assert.equal(m.Actions[0].States[0].TitleAlignment,'bottom');
@@ -504,13 +520,13 @@ test('104-18: verified location examples preserve provider names and station num
 });
 test('104-19: pill labels, colors, geometry and SVG escaping',()=>{
   const variants=[
-    ['ON','#1B5E43','#D6F8E7','#52D89B'],['OFF','#2A2F3A','#B9C2D0','#7A869A'],
-    ['연결중','#4A3410','#FFE3AE','#F5B54A'],['미실행','#4A1F24','#FFD6D9','#F87171'],['로그인','#1E3A5F','#CFE3FF','#60A5FA']
+    ['연결됨','#1B5E43','#D6F8E7','#52D89B'],['미연결','#2A2F3A','#B9C2D0','#7A869A'],
+    ['연결중','#4A3410','#FFE3AE','#F5B54A'],['미실행','#B91C1C','#FEE2E2','#F87171'],['로그인','#1E3A5F','#CFE3FF','#60A5FA']
   ];
   const flags=[
     ['적용됨','#17406B','#BFDDFF'],['선택','#2A2F3A','#C3CBD8'],
     ...['연결 0%','연결 45%','연결 99%','적용 중','해제 중','처리 중'].map(x=>[x,'#4A3410','#FFE3AE']),
-    ...['런처 미실행','로그인 필요','서버 목록','아이템 없음','2홉 미지원','Full VPN','저장 실패'].map(x=>[x,'#4A1F24','#FFD6D9'])
+    ...['런처 미실행','로그인 필요','서버 목록','아이템 없음','2홉 미지원','Full VPN','저장 실패','연결 실패'].map(x=>[x,'#B91C1C','#FEE2E2'])
   ];
   const server={value:`A&B <C> "D" 'E'`,size:18};
   for(const [vpn,bg,fg,dot] of variants)for(const [apply,abg,afg] of flags){
@@ -518,17 +534,20 @@ test('104-19: pill labels, colors, geometry and SVG escaping',()=>{
     const f=fromFeedback(dialPayload(svg));
     assert.equal(svgOf(dialPayload(svg)),svg);
     assert.deepEqual(f.vpn,{value:vpn,background:bg,color:fg,font:{size:13}});
-    assert.deepEqual(f.apply,{value:apply,background:abg,color:afg,font:{size:13}});
+    if(apply==='적용됨'){assert.equal(f.apply,undefined);assert.doesNotMatch(svg,/id="apply"/);}
+    else assert.deepEqual(f.apply,{value:apply,background:abg,color:afg,font:{size:13}});
     assert.ok(svg.includes(`r="3.5" fill="${dot}"`));
     assert.ok(svg.includes('A&amp;B &lt;C&gt; &quot;D&quot; &#39;E&#39;'));
     assert.equal(f.server.value,server.value);
-    const [,left,rx,rw]=svg.match(/id="vpn"><rect x="8" y="8" width="([\d.]+)"[^>]*>[\s\S]*?id="apply"><rect x="([\d.]+)" y="8" width="([\d.]+)"/);
-    assert.ok(left>=48&&left<=92&&rw>=48&&rw<=92&&8+Number(left)+8<=Number(rx));
-    assert.ok(Math.abs(Number(rx)+Number(rw)-192)<1e-9);
+    if(apply!=='적용됨'){
+      const [,left,rx,rw]=svg.match(/id="vpn"><rect x="8" y="8" width="([\d.]+)"[^>]*>[\s\S]*?id="apply"><rect x="([\d.]+)" y="8" width="([\d.]+)"/);
+      assert.ok(left>=48&&left<=92&&rw>=48&&rw<=92&&8+Number(left)+8<=Number(rx));
+      assert.ok(Math.abs(Number(rx)+Number(rw)-192)<1e-9);
+    }
     assert.equal(f.ping.color,'#F5C06A');assert.doesNotMatch(svg,/<g id="ping">[^<]*(?:<text[^>]*>[^<]*<\/text>)?<circle/);
   }
   for(const [rtt,color] of [[149,'#7FE3A3'],[299,'#F5C06A'],[300,'#F08A8A'],[undefined,'#8A94A6']]){
-    const svg=renderDial({vpn:'ON',apply:'적용됨',server,rtt,country:'일본'});
+    const svg=renderDial({vpn:'연결됨',apply:'적용됨',server,rtt,country:'일본'});
     const state=fromFeedback(dialPayload(svg));
     assert.equal(state.ping.color,color);assert.equal(state.ping.font.size,20);
     assert.doesNotMatch(svg,/<circle[^>]*cx="106"/);
@@ -545,8 +564,8 @@ test('104-20: launcher timeout persists beyond 4s, no writes, then recovers on s
   assert.equal(o.event.filter(x=>x.event==='setFeedback').length,captured);
   assert.ok(o.calls.length>=2&&o.calls.every(x=>x.path==='/do/mudrun/status'&&x.method==='GET'));
   o.silence(false);
-  await waitFor(()=>lastDial(o).apply.value==='적용됨',6000);
-  assert.equal(lastDial(o).vpn.value,'OFF');assert.deepEqual(paths(o),[]);
+  await waitFor(()=>lastDial(o).apply===undefined,6000);
+  assert.equal(lastDial(o).vpn.value,'미연결');assert.deepEqual(paths(o),[]);
 });
 test('104-21: unchanged content is suppressed per dial context and appearance',async t=>{
   const o=await mock(t);
@@ -596,7 +615,7 @@ test('104-23: server SVG wraps, fits, shows offline pill, and clears native titl
   const off=lastKeySvg({event},'server');
   assert.equal(readText(off,'offline')[0].value,'런처 미실행');
   assert.equal(readText(off,'ping').length,0);
-  assert.match(off,/<g id="offline"><rect x="12" y="104" width="[\d.]+" height="24" rx="12" fill="#4A1F24"/);
+  assert.match(off,/<g id="offline"><rect x="12" y="104" width="[\d.]+" height="24" rx="12" fill="#B91C1C"/);
   assert.equal(readText(off,'offline')[0].size,14);
   assert.deepEqual(readText(off,'server').map(x=>[x.value,x.y]),[['서버 없음',77]]);
   for(const [rtt,fill] of [[149,'#7FE3A3'],[150,'#F5C06A'],[300,'#F08A8A'],[undefined,'#8A94A6']]){
@@ -608,7 +627,7 @@ test('104-23: server SVG wraps, fits, shows offline pill, and clears native titl
 });
 test('104-24: all three card renderers share the final slate gradient and border',()=>{
   const cards=[
-    renderDial({vpn:'ON',apply:'적용됨',server:{value:'Seoul KT',size:26},rtt:38,country:'한국'}),
+    renderDial({vpn:'연결됨',apply:'적용됨',server:{value:'Seoul KT',size:26},rtt:38,country:'한국'}),
     renderServerKey({name:'Seoul KT',country:'한국',rtt:38}),renderCreditKey('3,420원')
   ];
   for(const svg of cards){
@@ -637,7 +656,7 @@ test('100-25: two server rows have at least 1.3× spacing and notices stay on on
 
 test('100-26: fixed SVG dial baselines move the server up and ping/country down',()=>{
   for(const size of [18,19,26]){
-    const svg=renderDial({vpn:'ON',apply:'적용됨',server:{value:'Tokyo · AWS',size},rtt:45,country:'일본'});
+    const svg=renderDial({vpn:'연결됨',apply:'적용됨',server:{value:'Tokyo · AWS',size},rtt:45,country:'일본'});
     const [server]=readText(svg,'server'),[ping]=readText(svg,'ping'),[country]=readText(svg,'country');
     assert.equal(server.y,52+size*.35);assert.equal(server.size,size);
     assert.deepEqual([ping.y,ping.size,country.y,country.size],[90,20,90,14]);
@@ -708,18 +727,164 @@ test('110-04: tap and dial press share the four paths; hold never acts',async t=
       const before=o.calls.length;await dial(o,'touchTap',{hold:true});assert.equal(o.calls.length,before);
       await dial(o,event);
       assert.equal(lastDial(o).country,'한국');
-      results.push([paths(o),lastDial(o).vpn.value,lastDial(o).apply.value]);
+      results.push([paths(o),lastDial(o).vpn.value,lastDial(o).apply?.value]);
     }
     const expected=different?['/simple/conf','/do/db/simple_conf',running?'/do/rt/refresh':'/do/mudfish/start']:[running?'/do/mudfish/stop':'/do/mudfish/start'];
     assert.deepEqual(results[0],results[1]);assert.deepEqual(results[0][0],expected);
   }
 });
-test('110-05: manifest and willAppear use matching new trigger descriptions',async t=>{
+test('110-05: VPN dial manifest name, tooltip and runtime trigger descriptions agree',async t=>{
   const m=JSON.parse(fs.readFileSync(path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin/manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.1.0.0');
-  const value={rotate:'서버 선택',push:'적용 / ON·OFF',touch:'적용 / ON·OFF'};
-  const strings=m.Actions.find(a=>a.UUID===prefix+'relay').Encoder.TriggerDescription;
+  assert.equal(m.Version,'1.1.1.0');
+  const value={rotate:'서버 선택',push:'서버 적용 / 연결·해제',touch:'서버 적용 / 연결·해제'};
+  const action=m.Actions.find(a=>a.UUID===prefix+'relay');
+  assert.equal(action.Name,'VPN 다이얼');assert.equal(action.Tooltip,'VPN 다이얼');
+  const strings=action.Encoder.TriggerDescription;
   assert.deepEqual(strings,{Rotate:value.rotate,Push:value.push,Touch:value.touch});
   const o=await mock(t);await dial(o,'willAppear');
   assert.deepEqual(o.event.find(e=>e.event==='setTriggerDescription').payload,value);
+});
+
+test('111-01: show_confprogress controls passive Relay and Toggle ON signal',async t=>{
+  const o=await mock(t,{...on,show_confprogress:true},{progress:{count:3,total:4}});
+  await dial(o,'willAppear');
+  assert.equal(lastDial(o).vpn.value,'연결중');assert.equal(lastDial(o).apply.value,'연결 75%');
+  await o.p.handle(message('willAppear','toggle'));assert.equal(lastTitle(o),'75%');
+  o.set({show_confprogress:false});
+  await o.p.handle(message('willAppear','server'));
+  assert.equal(lastDial(o).vpn.value,'연결됨');
+  await o.p.handle(message('willAppear','toggle'));assert.equal(lastTitle(o),'');
+  o.set({show_confprogress:undefined});
+  await o.p.handle(message('keyDown','server'));assert.equal(lastDial(o).vpn.value,'연결됨');
+});
+test('111-02: start needs ready, configuration finished and successful progress independently',async t=>{
+  for(const completion of [{count:9,total:9},{total:0}]){
+    const o=await mock(t,{}, {readyAfter:1,progressPlan:[{count:2,total:4},null,completion]});
+    await dial(o,'willAppear');await dial(o,'dialDown');
+    const frames=o.event.map(x=>fromFeedback(x.payload)).filter(Boolean);
+    assert.ok(frames.some(f=>f.vpn.value==='연결중'&&f.apply.value==='연결 50%'));
+    assert.equal(frames.at(-1).vpn.value,'연결됨');
+    assert.equal(o.calls.filter(x=>x.path==='/do/getconfprogress').length,3);
+  }
+  const o=await mock(t,{show_confprogress:true},{readyAfter:1,progressPlan:[{total:0}],waitMs:110});
+  await dial(o,'willAppear');await dial(o,'dialDown');
+  assert.ok(o.event.some(x=>fromFeedback(x.payload)?.apply.value==='연결 100%'));
+  assert.ok(o.event.every(x=>fromFeedback(x.payload)?.vpn.value!=='연결됨'));
+  assert.equal(lastDial(o).apply.value,'연결 실패');
+});
+test('111-03: start deadline without valid progress produces connection failure, not ON',async t=>{
+  const o=await mock(t,{}, {readyAfter:1,progressPlan:[null],waitMs:105});
+  await dial(o,'willAppear');await dial(o,'dialRotate',{ticks:-1});await dial(o,'dialDown');
+  assert.equal(o.u.simpleConf.confSidfrom,2);
+  assert.equal(lastDial(o).apply.value,'연결 실패');
+  assert.ok(o.event.every(x=>fromFeedback(x.payload)?.vpn.value!=='연결됨'));
+  await o.p.handle(message('willAppear','server'));
+  assert.equal(lastDial(o).vpn.value,'연결중');assert.equal(lastDial(o).apply.value,'연결 실패');
+});
+test('111-04: OFF external change follows unless a recent different preview is being browsed',async t=>{
+  let clock=0;
+  const a=await mock(t,{}, {now:()=>clock});
+  await dial(a,'willAppear');await oServer(a,'willAppear');
+  a.u.simpleConf.confSidfrom=2;
+  await oServer(a,'keyDown');
+  assert.equal(lastDial(a).server.value,'Busan · AWS');assert.equal(lastDial(a).apply,undefined);
+  assert.equal(keyServer(a),'Busan AWS');
+  const b=await mock(t,{}, {now:()=>clock});await dial(b,'willAppear');await oServer(b,'willAppear');
+  await dial(b,'dialRotate',{ticks:1});
+  assert.equal(lastDial(b).server.value,'Unknown');
+  clock=1000;b.u.simpleConf.confSidfrom=2;
+  await oServer(b,'keyDown');assert.equal(lastDial(b).server.value,'Unknown');assert.equal(lastDial(b).apply.value,'선택');
+  assert.equal(keyServer(b),'Busan AWS');
+});
+function oServer(o,event){return o.p.handle(message(event,'server'));}
+test('111-05: dashboard ON edge and subsequent active SID changes supersede a recent rotation',async t=>{
+  const o=await mock(t);
+  await dial(o,'willAppear');await oServer(o,'willAppear');
+  await dial(o,'dialRotate',{ticks:-1});assert.equal(lastDial(o).apply.value,'선택');
+  o.set(on);await oServer(o,'keyDown');
+  assert.equal(lastDial(o).server.value,'Seoul · KT');assert.equal(lastDial(o).apply,undefined);assert.equal(lastDial(o).vpn.value,'연결됨');
+  await dial(o,'dialRotate',{ticks:1});
+  assert.equal(lastDial(o).server.value,'Unknown');assert.equal(lastDial(o).apply.value,'선택');
+  // No new connection edge: rereading the same SID does not steal the cursor.
+  await oServer(o,'keyDown');assert.equal(lastDial(o).server.value,'Unknown');
+  o.u.simpleConf.confSidfrom=2;await oServer(o,'keyDown');
+  assert.equal(lastDial(o).server.value,'Busan · AWS');assert.equal(lastDial(o).apply,undefined);
+  assert.equal(keyServer(o),'Busan AWS');
+});
+test('111-06: dashboard ON outside country is pinned only for display; next rotation uses saved filter',async t=>{
+  const o=await mock(t);
+  await dial(o,'willAppear');await oServer(o,'willAppear');
+  o.set(on);o.u.simpleConf.confSidfrom=3;
+  await oServer(o,'keyDown');
+  assert.equal(lastDial(o).server.value,'Tokyo · AWS');assert.equal(lastDial(o).country,'한국');
+  assert.equal(lastDial(o).vpn.value,'연결됨');assert.equal(lastDial(o).apply,undefined);
+  assert.ok(!o.event.some(x=>x.event==='setSettings'));
+  await dial(o,'dialRotate',{ticks:1});
+  assert.equal(lastDial(o).server.value,'Busan · AWS');assert.equal(lastDial(o).apply.value,'선택');
+  await oServer(o,'keyDown');assert.equal(lastDial(o).server.value,'Busan · AWS');
+});
+test('111-07: 1.8s periodic polls dedupe, force central refresh on status edge, and share display snapshot',async t=>{
+  let clock=0;
+  const o=await mock(t,{}, {now:()=>clock,timers:true});
+  await Promise.all([dial(o,'willAppear'),oServer(o,'willAppear')]);
+  const queries=()=>o.calls.filter(x=>x.path==='/graphql').length;
+  const reads=()=>o.calls.filter(x=>x.path==='/do/mudrun/status').length;
+  assert.equal(queries(),1);
+  const initialReads=reads();
+  await waitFor(()=>reads()>initialReads,2400);
+  assert.equal(queries(),1);
+  clock=1;o.u.simpleConf.confSidfrom=3;o.set(on);
+  await waitFor(()=>lastDial(o).vpn.value==='연결됨'&&lastDial(o).server.value==='Tokyo · AWS',2500);
+  assert.equal(queries(),2);assert.equal(keyServer(o),'Tokyo AWS');
+  clock=4000;const earlier=reads();
+  await waitFor(()=>reads()>earlier,2500);
+  assert.equal(queries(),2);
+  clock=6000;o.u.simpleConf.confSidfrom=2;
+  await waitFor(()=>lastDial(o).server.value==='Busan · AWS',2500);
+  assert.equal(queries(),3);assert.equal(keyServer(o),'Busan AWS');
+});
+test('111-08: HTTP 200 with an empty or whitespace route response is a valid apply',async t=>{
+  for(const routeBody of ['', '  \n ']){
+    const o=await mock(t,on,{routeBody});await dial(o,'willAppear');
+    await dial(o,'dialRotate',{ticks:-1});await dial(o,'dialDown');
+    assert.deepEqual(paths(o),['/simple/conf','/do/db/simple_conf','/do/rt/refresh']);
+    assert.equal(lastDial(o).apply,undefined);assert.equal(lastDial(o).vpn.value,'연결됨');
+  }
+});
+test('111-09: real loopback route response after 2.15s does not use the 2s local timeout',async t=>{
+  const o=await mock(t,on,{routeLag:2150,routeBody:''});
+  await dial(o,'willAppear');await dial(o,'dialRotate',{ticks:-1});
+  const start=Date.now();await dial(o,'dialDown');
+  assert.ok(Date.now()-start>=2100);
+  assert.equal(lastDial(o).apply,undefined);assert.equal(lastDial(o).vpn.value,'연결됨');
+  assert.deepEqual(paths(o),['/simple/conf','/do/db/simple_conf','/do/rt/refresh']);
+});
+
+test('111-10: Korean connection labels and dot fit within each status pill',()=>{
+  for(const vpn of ['연결됨','미연결']){
+    const svg=renderDial({vpn,apply:'적용됨',server:{value:'Seoul KT',size:26},rtt:38,country:'한국'});
+    const [,x,w,tx]=svg.match(/id="vpn"><rect x="([\d.]+)" y="8" width="([\d.]+)"[^>]*>.*?<text x="([\d.]+)" /);
+    const t=readText(svg,'vpn')[0],textWidth=[...t.value].length*t.size;
+    assert.equal(t.value,vpn);assert.equal(t.size,13);assert.equal(Number(w),63);
+    assert.ok(Number(tx)+textWidth<=Number(x)+Number(w)-5);
+  }
+});
+ 
+test('111-11: only nonroutine right pills are drawn, and server errors use the same red theme',()=>{
+  const base={vpn:'연결됨',server:{value:'Seoul KT',size:26},rtt:38,country:'한국'};
+  const hidden=renderDial({...base,apply:'적용됨'});
+  assert.doesNotMatch(hidden,/<g id="apply"|적용됨/);
+  assert.equal((hidden.match(/<rect /g)||[]).length,2); // Card and left pill only.
+  for(const apply of ['선택','연결 45%','요청 실패','서버 목록','런처 미실행']){
+    const svg=renderDial({...base,apply});
+    const text=fromFeedback(dialPayload(svg)).apply;
+    assert.equal(text.value,apply);
+    if(!['선택','연결 45%'].includes(apply))assert.equal(text.background,'#B91C1C');
+  }
+  const off=renderServerKey({name:'서버 없음',country:'전체',offline:true});
+  assert.match(off,/<g id="offline"><rect [^>]*fill="#B91C1C"/);
+  assert.equal(readText(off,'offline')[0].fill,'#FEE2E2');
+  const error=renderServerKey({name:'서버 주소 확인',country:'전체',error:true,wrap:false});
+  assert.match(error,/<rect [^>]*stroke="#DC2626"/);
+  assert.equal(readText(error,'server')[0].fill,'#FEE2E2');
 });

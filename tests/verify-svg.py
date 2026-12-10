@@ -19,7 +19,7 @@ for sample in samples:
     assert {el.tag[len(ns):] for el in root.iter()} <= allowed
     groups = {g.get('id'): g for g in root.findall(ns+'g')}
     if sample['sample'].startswith('dial'):
-        assert set(groups) == {'vpn','apply','server','ping','country'}
+        assert set(groups) == ({'vpn','server','ping','country'} if sample['sample']=='dial1' else {'vpn','apply','server','ping','country'})
     elif sample['sample'].startswith('server'):
         assert set(groups) == ({'country','server','offline'} if sample['sample']=='server3' else {'country','server','ping'})
     else:
