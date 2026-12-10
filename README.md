@@ -8,9 +8,13 @@ Elgato Stream Deck과 Stream Deck+에서 미꾸라지 Cloud VPN을 켜고 끄고
 
 | 항목 | 내용 |
 | --- | --- |
-| 지원 OS | macOS 12 이상 / Windows 10 · 11 |
-| Stream Deck 앱 | 6.5 이상 |
+| 지원 OS | macOS 13 이상 / Windows 11 |
+| Stream Deck 앱 | 6.9 이상 |
 | 준비 | 미꾸라지 런처를 실행하고 로그인한 상태 (자동 로그인 권장) |
+
+지원 환경은 Elgato Stream Deck 앱의 공식 요구 사항을 따릅니다. `manifest.json`의 최소 요구 값은
+하위 호환을 위해 macOS 12 / Windows 10 / Stream Deck 앱 6.5로 두었으므로 그보다 낮은 환경에서도
+설치·실행될 수 있지만, 지원 대상은 위 환경입니다.
 
 ## 기능
 
