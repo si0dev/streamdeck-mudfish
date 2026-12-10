@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 
 ns = '{http://www.w3.org/2000/svg}'
 samples = json.load(sys.stdin)
-assert len(samples) == 13
+assert len(samples) == 20
 for sample in samples:
     svg = sample['svg']
     kind, encoded = sample['canvas'].split(',', 1)
@@ -22,6 +22,8 @@ for sample in samples:
         assert set(groups) == ({'vpn','server','ping','country'} if sample['sample']=='dial1' else {'vpn','apply','server','ping','country'})
     elif sample['sample'].startswith('server'):
         assert set(groups) == ({'country','server','offline'} if sample['sample']=='server3' else {'country','server','ping'})
+    elif sample['sample'].startswith('traffic'):
+        assert set(groups) == {'traffic-status','traffic-total','traffic-rates','traffic-estimate'}
     else:
         assert set(groups) == {'coin','amount'}
     assert root.find(ns+'rect').get('fill')=='url(#card)'

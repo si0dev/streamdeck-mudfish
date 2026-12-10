@@ -67,3 +67,29 @@ for name,bg,fg in power:graphic(name,72,bg,fg,'power',name=='warn')
 graphic('toggle-icon',20,'#2B3035','#8C949C','power')
 graphic('credit-icon',20,'#143F3F','#FFE19A','coin')
 graphic('credit-key',72,'#143F3F','#FFE19A','coin')
+
+# New traffic art only: slate card with a pulse line and two traffic dots.
+def traffic_art(name):
+ for side,suffix in [(144,''),(288,'@2x')]:
+  canvas=side*3
+  tint=Image.new('RGBA',(canvas,canvas))
+  td=ImageDraw.Draw(tint)
+  for y in range(canvas):
+   rgb=tuple(round(a+(b-a)*y/(canvas-1)) for a,b in zip((30,37,52),(23,28,40)))
+   td.line((0,y,canvas,y),fill=(*rgb,255))
+  mask=Image.new('L',(canvas,canvas)); md=ImageDraw.Draw(mask)
+  def px(n):return round(n*canvas/144)
+  def box(*coords):return tuple(map(px,coords))
+  md.rounded_rectangle(box(2,2,142,142),radius=px(16),fill=255)
+  tint.putalpha(mask)
+  d=ImageDraw.Draw(tint)
+  d.rounded_rectangle(box(2,2,141.5,141.5),radius=px(16),outline='#334155',width=px(1))
+  d.rounded_rectangle(box(25,46,119,98),radius=px(10),fill='#131823',outline='#263042',width=px(2))
+  nodes=[(33,75),(49,75),(58,60),(72,85),(84,66),(109,66)]
+  d.line([box(x,y) for x,y in nodes],fill='#7FE3A3',width=px(5),joint='curve')
+  for x,y in [nodes[0],nodes[-1]]:d.ellipse(box(x-2.5,y-2.5,x+2.5,y+2.5),fill='#7FE3A3')
+  d.ellipse(box(53,110,62,119),fill='#93C5FD')
+  d.ellipse(box(82,110,91,119),fill='#C4B5FD')
+  tint.resize((side,side),Image.Resampling.LANCZOS).save(root/(name+suffix+'.png'))
+traffic_art('traffic-icon')
+traffic_art('traffic-key')

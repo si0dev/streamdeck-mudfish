@@ -459,16 +459,16 @@ test('104-16: toggle never sets an image, and wait shows a percentage only',asyn
   assert.ok(o.event.every(x=>x.event!=='setImage'));
   assert.deepEqual(paths(o),['/do/mudfish/start','/do/mudfish/stop']);
 });
-test('102-17: four distinct actions and every declared image, including login and coin, is packaged at both scales',()=>{
+test('102-17: five distinct actions and every declared image, including login and coin, is packaged at both scales',()=>{
   const root=path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin');
   const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.1.1.0');
+  assert.equal(m.Version,'1.2.0.0');
   assert.deepEqual(m.OS,[{Platform:'mac',MinimumVersion:'12'},{Platform:'windows',MinimumVersion:'10'}]);
-  assert.deepEqual(m.Actions.map(a=>a.UUID).sort(),['credit','relay','server','toggle'].map(x=>prefix+x));
+  assert.deepEqual(m.Actions.map(a=>a.UUID).sort(),['credit','relay','server','toggle','traffic'].map(x=>prefix+x));
   assert.equal(m.Actions[0].States[0].FontSize,10);assert.equal(m.Actions[0].States[0].TitleAlignment,'bottom');
-  assert.equal(m.Actions[0].States.length,1);assert.ok(m.Actions[0].States[0].ShowTitle);
+  assert.deepEqual(m.Actions[0].States,['off','on'].map(s=>({Image:'imgs/'+s,ShowTitle:true,FontSize:10,TitleAlignment:'bottom'})));
   assert.equal(m.Actions[3].Icon,'imgs/credit-icon');assert.equal(m.Actions[3].States[0].Image,'imgs/credit-key');
-  for(const [base,expected] of [[m.Icon,72],[m.CategoryIcon,28],...m.Actions.flatMap(a=>[[a.Icon,20],...a.States.map(s=>[s.Image,72])]),...['on','off','wait','warn','login'].map(x=>['imgs/'+x,72])]){
+  for(const [base,expected] of [[m.Icon,72],[m.CategoryIcon,28],...m.Actions.flatMap(a=>[[a.Icon,a.UUID.endsWith('.traffic')?144:20],...a.States.map(s=>[s.Image,a.UUID.endsWith('.traffic')?144:72])]),...['on','off','wait','warn','login'].map(x=>['imgs/'+x,72])]){
     for(const [suffix,sc] of [['',1],['@2x',2]]){
       const b=fs.readFileSync(path.join(root,base+suffix+'.png'));
       assert.equal(b.readUInt32BE(16),expected*sc);assert.equal(b.readUInt32BE(20),expected*sc);
@@ -735,7 +735,7 @@ test('110-04: tap and dial press share the four paths; hold never acts',async t=
 });
 test('110-05: VPN dial manifest name, tooltip and runtime trigger descriptions agree',async t=>{
   const m=JSON.parse(fs.readFileSync(path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin/manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.1.1.0');
+  assert.equal(m.Version,'1.2.0.0');
   const value={rotate:'서버 선택',push:'서버 적용 / 연결·해제',touch:'서버 적용 / 연결·해제'};
   const action=m.Actions.find(a=>a.UUID===prefix+'relay');
   assert.equal(action.Name,'VPN 다이얼');assert.equal(action.Tooltip,'VPN 다이얼');

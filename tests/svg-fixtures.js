@@ -1,5 +1,5 @@
 'use strict';
-const {renderDial,dialPayload,dialServerName,nodeLocation,renderServerKey,renderCreditKey}=require('../com.hanamehalio.mudfishvpn.sdPlugin/bin/plugin.js');
+const {renderDial,dialPayload,dialServerName,nodeLocation,renderServerKey,renderCreditKey,renderTrafficKey}=require('../com.hanamehalio.mudfishvpn.sdPlugin/bin/plugin.js');
 const fixtures=[
   {vpn:'연결됨',apply:'적용됨',server:dialServerName(nodeLocation('JP Asia (Tokyo - RansomIT 5)')),rtt:45,country:'일본'},
   {vpn:'연결중',apply:'연결 45%',server:dialServerName(nodeLocation('JP Asia (Tokyo - G-Core Labs 3)')),rtt:173,country:'일본'},
@@ -14,4 +14,13 @@ const serverInput=[
 ];
 const server=serverInput.map((s,i)=>({sample:'server'+(i+1),svg:renderServerKey(s),width:144,height:144}));
 const credits=['3,420원','1,234,567원','—',`A&<>"'`].map((value,i)=>({sample:'credit'+(i+1),svg:renderCreditKey(value),width:144,height:144}));
-console.log(JSON.stringify([...dial,...server,...credits].map(s=>({...s,...dialPayload(s.svg)}))));
+const trafficInput=[
+  {vpn:'연결됨',rtt:28,total:'15.5 MB',down:'128 KB/s',up:'24 KB/s',estimate:'예상 -12원'},
+  {vpn:'미연결'},{error:'OFFLINE'},
+  {vpn:'연결중',total:'15.5 MB',estimate:'예상 -12원'},
+  {vpn:'연결됨',rtt:2799,total:'999.9 GB',down:'999 B/s',up:'999.9 MB/s',estimate:'예상 -$1,232.44'},
+  {error:'MODE'},
+  {vpn:'연결됨'}
+];
+const traffic=trafficInput.map((s,i)=>({sample:'traffic'+(i+1),svg:renderTrafficKey(s),width:144,height:144}));
+console.log(JSON.stringify([...dial,...server,...credits,...traffic].map(s=>({...s,...dialPayload(s.svg)}))));

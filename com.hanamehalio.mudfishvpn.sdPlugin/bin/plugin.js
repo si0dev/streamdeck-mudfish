@@ -1,13 +1,17 @@
 'use strict';
 const http=require('node:http'), https=require('node:https'), crypto=require('node:crypto');
 const BASE='com.hanamehalio.mudfishvpn';
-const UUID={toggle:BASE+'.toggle', server:BASE+'.server', relay:BASE+'.relay', credit:BASE+'.credit'};
+const UUID={toggle:BASE+'.toggle', server:BASE+'.server', relay:BASE+'.relay', credit:BASE+'.credit', traffic:BASE+'.traffic'};
 const STATUS='/do/mudrun/status', RTT='/do/rtt/staticnodes', PROGRESS='/do/getconfprogress', ROUTE_REFRESH='/do/rt/refresh';
 const RELAY_POLL_MS=1800, USER_DATA_TTL_MS=5000, ROTATE_GRACE_MS=3000, ROUTE_TIMEOUT_MS=8000;
 const PUBLIC_NODES='https://mudfish.net/api/staticnodes', COUNTRY_TTL_MS=6*60*60*1000;
 const RELAY_TRIGGERS={rotate:'서버 선택',push:'서버 적용 / 연결·해제',touch:'서버 적용 / 연결·해제'};
 const QUERY='query { user { items { iid name active adnmode confSidfrom confSidto destinationRid } progConf { mudfishFullvpnSid } simpleConf { adnmode confSidfrom confSidto } staticNodes { sid location } } }';
 const CREDIT_QUERY='query { user { payCredits payCurrency dataPlan } }';
+const TRAFFIC_POLL_MS=1800, TRAFFIC_USER_TTL_MS=60000;
+const TRAFFIC_USER_QUERY=QUERY.replace('destinationRid','destinationRid destinationKey')
+  .replace('user {','user { payCredits payCurrency payExchangeRateto dataPlan')
+  .replace('progConf {','progConf { mudfishFullvpnVid');
 const ITEM_QUERY='query ItemConfig($iid: Int!) { user { item(iid: $iid) { iid active adnmode autorefresh destinationRid } } }';
 
 function socket(port,onEvent,onClose){
@@ -302,16 +306,84 @@ function progressPercent(p){
   if(total===0)return 100;
   return total!==null&&count!==null?Math.min(100,Math.floor(count/total*100)):null;
 }
+const trafficDevice=s=>s.os_type==='osx'?'bge':s.tuntap_driver==='tun'?'ath':'msk';
+const counter=n=>Number.isFinite(n)&&n>=0;
+const scaledKB=n=>n>=10?n.toFixed(0):n.toFixed(1).replace(/\.0$/,'');
+function trafficTotal(n){
+  if(n<1024)return Math.round(n)+' B';
+  if(n<1024**2)return scaledKB(n/1024)+' KB';
+  if(n<1024**3)return (n/1024**2).toFixed(1)+' MB';
+  return (n/1024**3).toFixed(1)+' GB';
+}
+function trafficRate(n){
+  if(n===null)return '—';
+  if(n===undefined||n===0)return '0 KB/s';
+  if(n<1000)return Math.round(n)+' B/s';
+  if(n<1024**2)return scaledKB(n/1024)+' KB/s';
+  return (n/1024**2).toFixed(1)+' MB/s';
+}
+function trafficEstimate(bytes,u){
+  if(!u?.dataPlan)return '예상 —';
+  if(u.dataPlan!=='PPT')return '정액제';
+  const offer=u.progConf?.mudfishFullvpnVid;
+  if(!counter(offer))return '예상 —';
+  if(offer>0)return '예상 -';
+  if(!counter(bytes)||!counter(u.payExchangeRateto))return '예상 —';
+  const value=creditAmount(-bytes*2*135/(1024**3)*u.payExchangeRateto,u.payCurrency);
+  return '예상 '+(value==='—'||value.startsWith('-')?value:'-'+value);
+}
+const validTrafficRtt=n=>Number.isFinite(n)&&n>0&&n<2800;
+function trafficRtt(points,u,s,rtts,stamp){
+  const item=u?.items?.find(x=>enabled(x?.active)&&Number.isFinite(x.destinationRid)&&x.destinationRid>=0&&typeof x.destinationKey==='string'&&x.destinationKey);
+  let latest;
+  if(item&&Array.isArray(points))for(const row of points){
+    if(Number.isFinite(row?.time)&&Object.hasOwn(row,item.destinationKey)&&(!latest||row.time>=latest.time))latest=row;
+  }
+  const sample=latest?.[item?.destinationKey];
+  if(validTrafficRtt(sample)&&stamp>=latest.time&&stamp-latest.time<=30000)return sample;
+  const sid=Number(selected(s,u).target?.confSidfrom);
+  if(!Number.isInteger(sid)||sid<=0)return undefined;
+  const fallback=rtts.find(row=>Number(row?.sid)===sid)?.rttavg;
+  return progressNumber(fallback)!==null&&validTrafficRtt(Number(fallback))?Number(fallback):undefined;
+}
+function renderTrafficKey({vpn=VPN.off,error,total='—',down='—',up='—',estimate='예상 —',rtt,netUnavailable=false}={}){
+  const connected=vpn===VPN.on, waiting=vpn===VPN.wait, gray=!waiting&&!connected;
+  const [bg,fg]=error?[ERROR_BG,ERROR_FG]:connected?['#17332A','#7FE3A3']:VPN_COLORS[waiting?VPN.wait:VPN.off];
+  const label=error?LABEL[error]||'요청 실패':connected?rtt===undefined?'-ms':Math.round(rtt)+'ms':vpn;
+  const size=error&&dialWidth(label,14)+20>108?13:14;
+  const w=Math.min(connected?60:error?108:86,Math.max(44,Math.ceil(dialWidth(label,size)+(connected?24:20))));
+  const center=12+w/2;
+  const scale=Math.min(1,(w-10)/dialWidth(label,size));
+  const statusText=svgText(label,center,30,size,700,fg,'middle');
+  const fittedStatus=scale===1?statusText:statusText.replace('<text ',`<text transform="translate(${center} 0) scale(${scale.toFixed(4)} 1) translate(-${center} 0)" `);
+  const rect=(x,y,w,h,r,fill,stroke='')=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}"${stroke?' stroke="'+stroke+'"':''}/>`;
+  const volume=error||gray?'—':total;
+  const volumeText=svgText(volume,132,31,14,700,'#CBD5E1','end');
+  const volumeScale=Math.min(1,(132-12-w-5)/(dialWidth(volume,14)+2));
+  const fittedVolume=volumeScale===1?volumeText:volumeText.replace('<text ',`<text transform="translate(132 0) scale(${volumeScale.toFixed(4)} 1) translate(-132 0)" `);
+  const cost=error?'—':gray?VPN.off:estimate;
+  const fitted=fitSvgLabel(cost,108,12,14);
+  return keyCard(
+    `<g id="traffic-status">${rect(12,14,w,22,11,bg)}${fittedStatus}</g>`+
+    `<g id="traffic-total">${fittedVolume}</g>`+
+    `<g id="traffic-rates">${rect(12,42,120,52,10,'#131823','#263042')}${svgText('▼ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':down),22,68,15,600,'#93C5FD')}${svgText('▲ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':up),22,86,15,600,'#C4B5FD')}</g>`+
+    `<g id="traffic-estimate">${rect(12,102,120,28,9,gray||error?'#2A2F3A':'#2A2212',gray||error?'#3A4351':'#5B4518')}${svgText(fitted.value,72,121,fitted.size,700,gray||error?'#B9C2D0':'#FCD34D','middle')}</g>`,error?ERROR_BORDER:undefined);
+}
 const KEY_ERROR={OFFLINE:'런처\n미실행',SIGNIN:'로그인\n필요'};
 function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,waitMs=60000,noticeMs=4000}={}){
   const contexts=new Map();let busy=false, stateJob, dataJob, progressJob, startUnconfirmed=false;
   let publicCountries, publicUntil=-Infinity, retryCountriesAt=-Infinity, countriesJob;
   let data={user:null,rtts:[],stamp:-Infinity,statusKey:null}, rttStamp=-Infinity;
-  let disposed=false;
+  let disposed=false, coreTransition=false, trafficCache, trafficJob, trafficRtts, trafficRttJob;
   const active=c=>!disposed&&contexts.get(c.id)===c;
   function emit(c,event,payload){if(active(c))send({event,context:c.id,...(payload?{payload}:{})});}
   function keyTitle(c,title){emit(c,'setTitle',{title,target:0});}
   function keyImage(c,svg){emit(c,'setImage',{image:dataImage(svg),target:0});keyTitle(c,'');}
+  function setToggleState(c,state){
+    if(c.action!==UUID.toggle||!active(c)||c.toggleState===state)return;
+    c.toggleState=state;
+    emit(c,'setState',{state});
+  }
   const getState=()=>stateJob??(stateJob=api.status().finally(()=>{stateJob=null;}));
   const getProgress=()=>progressJob??(progressJob=api.local(PROGRESS).catch(()=>null).finally(()=>{progressJob=null;}));
   async function observeCore(s){
@@ -335,12 +407,76 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const askRtt=force||changed||t-rttStamp>=15000;
     if(!askUser&&!askRtt)return data;
     dataJob=(async()=>{
-      const [user,rtt]=await Promise.all([askUser?api.user(s):data.user,askRtt?api.local(RTT).catch(()=>null):null]);
+      // An enriched in-flight traffic request also satisfies the relay projection.
+      const ask=()=>trafficJob?.promise.then(user=>user??api.user(s))??api.user(s);
+      const [user,rtt]=await Promise.all([askUser?ask():data.user,askRtt?api.local(RTT).catch(()=>null):null]);
       if(askRtt)rttStamp=t;
       data={user,stamp:askUser?t:data.stamp,statusKey,rtts:askRtt?(Array.isArray(rtt?.rtts)?rtt.rtts:[]):data.rtts};
       return data;
     })().finally(()=>{dataJob=null;});
     return dataJob;
+  }
+  function getTrafficUser(s,statusKey,force){
+    if(trafficJob?.key===statusKey)return trafficJob.promise;
+    if(!force&&trafficCache?.key===statusKey&&now()-trafficCache.stamp<TRAFFIC_USER_TTL_MS)return Promise.resolve(trafficCache.user);
+    const job={key:statusKey};
+    const stamp=now();
+    job.promise=api.user(s,TRAFFIC_USER_QUERY).catch(()=>null).then(user=>{
+      if(trafficJob===job)trafficCache={key:statusKey,stamp,user};
+      return user;
+    }).finally(()=>{if(trafficJob===job)trafficJob=null;});
+    trafficJob=job;
+    return job.promise;
+  }
+  function getTrafficRtts(){
+    if(now()-rttStamp<15000)return Promise.resolve(data.rtts);
+    if(trafficRtts&&now()-trafficRtts.stamp<15000)return Promise.resolve(trafficRtts.rows);
+    return trafficRttJob??(trafficRttJob=api.local(RTT).catch(()=>null).then(r=>{
+      const rows=Array.isArray(r?.rtts)?r.rtts:[];
+      trafficRtts={stamp:now(),rows};return rows;
+    }).finally(()=>{trafficRttJob=null;}));
+  }
+  async function refreshTraffic(c,s,force){
+    const vpn=coreTransition?VPN.wait:(await observeCore(s)).vpn;
+    if(!active(c))return;
+    const key=JSON.stringify([vpn,s.core_running,s.item_conf_mode,trafficDevice(s)]);
+    const changed=c.trafficStatus!==key;
+    c.trafficStatus=key;
+    if(changed||vpn!==VPN.on)c.trafficSample=null;
+    if(vpn!==VPN.on&&vpn!==VPN.wait){
+      trafficCache=null;
+      keyImage(c,renderTrafficKey({vpn}));
+      return;
+    }
+    const [raw,points,user]=await Promise.all([
+      api.local('/do/status/netstat/'+trafficDevice(s),'POST',{}).then(value=>({value,stamp:now()})).catch(()=>null),
+      vpn===VPN.on?api.local('/do/status/pingstat').catch(()=>null):null,
+      getTrafficUser(s,key,force)
+    ]);
+    if(!active(c))return;
+    const net=raw?.value;
+    const hasNet=counter(net?.ibytes)&&counter(net?.obytes)&&counter(net.ibytes+net.obytes);
+    let total,down,up;
+    if(hasNet){
+      total=net.ibytes+net.obytes;
+      if(vpn===VPN.on){
+        const last=c.trafficSample;
+        c.trafficSample={rx:net.ibytes,tx:net.obytes,stamp:raw.stamp};
+        if(last){
+          const dt=(raw.stamp-last.stamp)/1000;
+          down=dt>=0.2&&dt<=10?Math.max(0,net.ibytes-last.rx)/dt:null;
+          up=dt>=0.2&&dt<=10?Math.max(0,net.obytes-last.tx)/dt:null;
+        }
+      }
+    }
+    let rtt;
+    if(vpn===VPN.on){
+      rtt=trafficRtt(points,user,s,[],now());
+      if(rtt===undefined&&user&&Number(selected(s,user).target?.confSidfrom)>0)rtt=trafficRtt(null,user,s,await getTrafficRtts(),now());
+    }
+    keyImage(c,renderTrafficKey({vpn,rtt,total:hasNet?trafficTotal(total):'—',
+      netUnavailable:!hasNet,down:hasNet?trafficRate(down):'—',up:hasNet?trafficRate(up):'—',
+      estimate:hasNet?trafficEstimate(total,user):'예상 —'}));
   }
   function followRelay(c,sid){
     if(sid>0){c.preview=sid;c.pinnedSid=sid;}
@@ -400,7 +536,8 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
   function error(c,e){
     const code=codeOf(e);
     if(c.action===UUID.relay)showDialError(c,e);
-    else if(c.action===UUID.toggle)keyTitle(c,KEY_ERROR[code]||'연결\n실패');
+    else if(c.action===UUID.toggle){setToggleState(c,0);keyTitle(c,KEY_ERROR[code]||'연결\n실패');}
+    else if(c.action===UUID.traffic){c.trafficStatus=null;c.trafficSample=null;trafficCache=null;keyImage(c,renderTrafficKey({error:code}));}
     else if(c.action===UUID.credit)keyImage(c,renderCreditKey('—'));
     else if(c.action===UUID.server)keyImage(c,renderServerKey({name:code==='OFFLINE'?(c.keyName||'서버 없음'):(LABEL[code]||'요청 실패'),country:c.keyCountry||'전체',offline:code==='OFFLINE',error:true,wrap:code==='OFFLINE'&&Boolean(c.keyName)}));
   }
@@ -414,6 +551,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
         if(c.action===UUID.relay){c.vpn=VPN.signin;c.statusProgress=null;feedback(c);return;}
         throw new Fault('SIGNIN');
       }
+      if(c.action===UUID.traffic){await refreshTraffic(c,s,force);return;}
       if(c.action===UUID.credit){
         const u=await api.user(s,CREDIT_QUERY);
         if(active(c))keyImage(c,renderCreditKey(creditAmount(u.payCredits,u.payCurrency)));
@@ -422,6 +560,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       const view=await observeCore(s);
       if(!active(c)||c.changing)return;
       if(c.action===UUID.toggle){
+        setToggleState(c,!coreTransition&&view.vpn===VPN.on?1:0);
         keyTitle(c,view.vpn===VPN.wait?(view.percent===null?'연결중':view.percent+'%'):'');
         return;
       }
@@ -459,11 +598,17 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       c.statusProgress=null;
       if(s&&start)followRelay(c,c.applied);
       feedback(c);
-    }else if(s)keyTitle(c,'');
-    else keyTitle(c,start?percent+'%':'');
+    }else{
+      setToggleState(c,s&&start?1:0);
+      keyTitle(c,s?'':start?percent+'%':'');
+    }
   }
   const startCore=c=>transitionCore(c,true), stopCore=c=>transitionCore(c,false);
   async function transitionCore(c,start){
+    coreTransition=true;
+    try{await runCoreTransition(c,start);}finally{coreTransition=false;}
+  }
+  async function runCoreTransition(c,start){
     renderCore(c,start);
     const r=await api.local('/do/mudfish/'+(start?'start':'stop'),'POST');
     if(!(start?[200,201]:[200]).includes(Number(r?.status)))throw new Fault('REJECT');
@@ -639,7 +784,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       if(c)disposeContext(c);
       c={id,action,settings:settings(payload.settings),nodes:[],sleeps:new Map(),vpn:VPN.offline};
       contexts.set(id,c);
-      if(timers){c.timer=setInterval(()=>{void refresh(c);},action===UUID.credit?60000:action===UUID.relay||action===UUID.server?RELAY_POLL_MS:3000);c.timer.unref?.();}
+      if(timers){c.timer=setInterval(()=>{void refresh(c);},action===UUID.traffic?TRAFFIC_POLL_MS:action===UUID.credit?60000:action===UUID.relay||action===UUID.server?RELAY_POLL_MS:3000);c.timer.unref?.();}
       if(action===UUID.relay){
         emit(c,'setTriggerDescription',RELAY_TRIGGERS);
         emit(c,'getSettings');
@@ -649,7 +794,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     if(msg.event==='willDisappear'){disposeContext(c);return;}
     if(!c||action&&action!==c.action)return;
     if(msg.event==='keyDown'&&c.action===UUID.toggle){await mutate(c,()=>toggle(c));return;}
-    if(msg.event==='keyDown'&&(c.action===UUID.server||c.action===UUID.credit)){await refresh(c,true);return;}
+    if(msg.event==='keyDown'&&(c.action===UUID.server||c.action===UUID.credit||c.action===UUID.traffic)){await refresh(c,true);return;}
     if(msg.event==='keyUp'||msg.event==='dialUp')return;
     if(c.action!==UUID.relay)return;
     if(msg.event==='didReceiveSettings'){
@@ -700,5 +845,5 @@ async function main(opts,api){
 if(require.main===module) Promise.resolve().then(()=>main(options(process.argv.slice(2)))).catch(()=>{
   process.stderr.write('Mudfish VPN: Stream Deck 연결 실패\n');process.exitCode=1;
 });
-module.exports={makeApi,createPlugin,nodeLocation,relays,choices,settings,options,main,renderDial,dialServerName,dialPayload,renderCreditKey,renderServerKey,countryCatalog,countryName,badgeCountry};
+module.exports={trafficDevice,trafficTotal,trafficRate,trafficRtt,trafficEstimate,renderTrafficKey,makeApi,createPlugin,nodeLocation,relays,choices,settings,options,main,renderDial,dialServerName,dialPayload,renderCreditKey,renderServerKey,countryCatalog,countryName,badgeCountry};
 
