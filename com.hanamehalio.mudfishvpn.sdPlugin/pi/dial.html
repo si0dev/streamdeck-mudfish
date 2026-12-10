@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중계 서버 설정</title>
+<style>
+:root{color-scheme:dark}body{margin:12px;background:#262626;color:#eee;font:13px -apple-system,BlinkMacSystemFont,sans-serif}
+fieldset{padding:8px 10px;border:1px solid #696969;border-radius:5px;margin:0 0 12px}legend{padding:0 4px}
+label.option{display:block;margin:5px 0}input[type=text]{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:6px}
+p{color:#ccc;line-height:1.45}output{display:block;color:#b6ddf0;margin-top:6px}
+</style></head>
+<body><fieldset><legend>정렬</legend>
+<label class="option"><input type="radio" name="sort" value="provider" checked> 업체별 묶기 (업체명순 → 핑순)</label>
+<label class="option"><input type="radio" name="sort" value="ping"> 전체 핑순</label></fieldset>
+<label for="preferred">선호 업체 키워드</label><input id="preferred" type="text" maxlength="180" placeholder="KT, SKB, AWS" autocomplete="off">
+<p>쉼표로 구분하세요. 비워두면 모든 업체를 표시합니다. 나라 필터는 Stream Deck + 터치스트립에서 바꿉니다.</p>
+<output id="status" aria-live="polite"></output>
+<script>
+'use strict';
+const actionId='com.hanamehalio.mudfishvpn.relay';
+const input=document.getElementById('preferred'), radios=[...document.querySelectorAll('[name=sort]')];
+let ws,ctx,timer;
+function send(data){if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(data));}
+function tell(payload){send({event:'sendToPlugin',action:actionId,context:ctx,payload});}
+function paint(s){
+  if(!s)return;
+  radios.find(r=>r.value===(s.sort==='ping'?'ping':'provider')).checked=true;
+  if(document.activeElement!==input)input.value=typeof s.preferred==='string'?s.preferred:'';
+}
+function save(){
+  tell({type:'settings',settings:{sort:radios.find(r=>r.checked).value,preferred:input.value}});
+}
+radios.forEach(r=>r.addEventListener('change',()=>{clearTimeout(timer);save();}));
+input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(save,250);});
+input.addEventListener('change',()=>{clearTimeout(timer);save();});
+function connectElgatoStreamDeckSocket(inPort,inPropertyInspectorUUID,inRegisterEvent,inInfo,inActionInfo){
+  ctx=inPropertyInspectorUUID;
+  try{const info=JSON.parse(inActionInfo);if(info.action&&info.action!==actionId)return;paint(info.payload?.settings);}
+  catch{/* Stream Deck will return saved settings after registration. */}
+  ws=new WebSocket('ws://127.0.0.1:'+Number(inPort));
+  ws.onopen=()=>{send({event:inRegisterEvent,uuid:ctx});tell({type:'ready'});};
+  ws.onmessage=e=>{try{
+    const m=JSON.parse(e.data);
+    if(m.event==='sendToPropertyInspector'||m.event==='didReceiveSettings')paint(m.payload?.settings);
+  }catch{/* Ignore malformed SDK messages. */}};
+  ws.onerror=()=>{document.getElementById('status').value='Stream Deck 연결 확인 필요';};
+  ws.onclose=()=>{clearTimeout(timer);};
+}
+</script></body></html>
+

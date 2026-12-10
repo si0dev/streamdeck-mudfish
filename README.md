@@ -1,0 +1,69 @@
+# Mudfish VPN for Elgato Stream Deck
+
+> **비공식(Unofficial) 오픈소스 플러그인입니다.** Mudfish Networks의 공식 제품이 아니며,
+> Mudfish Networks와 제휴·후원·보증 관계가 없습니다.
+
+Elgato Stream Deck과 Stream Deck+에서 미꾸라지 Cloud VPN을 켜고 끄고, 중계 서버를 바꾸고,
+크레딧 잔액을 확인할 수 있게 해 주는 플러그인입니다.
+
+| 항목 | 내용 |
+| --- | --- |
+| 지원 OS | macOS 12 이상 / Windows 10 · 11 |
+| Stream Deck 앱 | 6.5 이상 |
+| 준비 | 미꾸라지 런처를 실행하고 로그인한 상태 (자동 로그인 권장) |
+
+## 기능
+
+키패드 액션 3종과 Stream Deck+ 다이얼 액션 1종을 제공합니다.
+
+- **VPN 켜기·끄기** (키) — 누르면 미꾸라지 VPN을 시작하거나 정지합니다.
+- **현재 중계 서버** (키) — 지금 적용된 중계 서버의 국가·이름·핑을 보여 줍니다. 누르면 새로고침합니다.
+- **중계 서버 선택** (다이얼) — 돌려서 서버를 고르고, 누르면 다른 서버는 그 서버로 적용하고
+  이미 적용된 서버에서는 VPN을 켜거나 끕니다. 터치스트립을 누르면 국가 필터(한국 / 일본 / 전체)가
+  바뀝니다.
+- **크레딧 잔액** (키) — 미꾸라지 크레딧 잔액을 보여 줍니다. 누르면 새로고침합니다.
+
+다이얼 설정에서 정렬 방식(업체별 묶기 / 전체 핑순)과 선호 업체 키워드를 정할 수 있습니다.
+
+미꾸라지 런처가 꺼져 있으면 **런처 미실행**이 표시됩니다. 플러그인이 런처를 대신 실행하지는 않습니다.
+
+## 미리보기
+
+키패드 액션:
+
+![키패드 미리보기](docs/preview-keypad.png)
+
+Stream Deck+ 터치스트립:
+
+![터치스트립 미리보기](docs/preview-touchstrip.png)
+
+## 설치
+
+1. [Releases](https://github.com/si0dev/streamdeck-mudfish/releases/latest)에서
+   `MudfishVPN.streamDeckPlugin`을 내려받습니다.
+2. 파일을 더블클릭해 설치한 뒤 Stream Deck 앱을 재시작합니다.
+3. 미꾸라지 런처를 열어 한 번 로그인하고 자동 로그인을 저장합니다.
+4. Stream Deck 앱의 **Mudfish VPN**에서 **중계 서버 선택**을 다이얼에,
+   **VPN 켜기·끄기**·**현재 중계 서버**·**크레딧 잔액**을 원하는 키에 놓습니다.
+
+## 저장소 구성
+
+```text
+com.hanamehalio.mudfishvpn.sdPlugin/   플러그인 본체 (manifest.json, bin/plugin.js, imgs, pi, layouts)
+build.py                                로컬 검증 및 설치 파일·소스 ZIP 생성
+make-icons.py                           아이콘 PNG 재생성 (Pillow)
+tests/                                  동작·SVG 렌더 검증 테스트
+docs/                                   미리보기 이미지
+```
+
+## 빌드와 테스트
+
+```sh
+python3 build.py --check   # manifest·액션·아이콘 검증만
+python3 build.py           # dist/ 에 MudfishVPN.streamDeckPlugin 생성
+node --test tests/         # 테스트 실행
+```
+
+플러그인은 Node.js 20 런타임의 내장 모듈(`node:http`, `node:https`, `node:crypto`)만 사용하며
+npm 패키지에 의존하지 않습니다. 통신은 PC에서 실행 중인 미꾸라지 런처(`127.0.0.1:8282`)와
+미꾸라지 API(`*.mudfish.net`, `*.mudfish.uk`)로만 이루어지고, 그 밖의 서버로 정보를 보내지 않습니다.

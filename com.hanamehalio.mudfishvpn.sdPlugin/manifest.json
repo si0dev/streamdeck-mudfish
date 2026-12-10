@@ -1,0 +1,106 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "SDKVersion": 2,
+  "UUID": "com.hanamehalio.mudfishvpn",
+  "Version": "1.0.0.0",
+  "Name": "Mudfish VPN",
+  "Author": "hanamehalio",
+  "Description": "미꾸라지 VPN 연결과 중계 서버 제어",
+  "Category": "Mudfish VPN",
+  "CategoryIcon": "imgs/category",
+  "Icon": "imgs/plugin",
+  "Software": {
+    "MinimumVersion": "6.5"
+  },
+  "Nodejs": {
+    "Version": "20"
+  },
+  "OS": [
+    {
+      "Platform": "mac",
+      "MinimumVersion": "12"
+    },
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "CodePath": "bin/plugin.js",
+  "Actions": [
+    {
+      "UUID": "com.hanamehalio.mudfishvpn.toggle",
+      "Name": "VPN 켜기·끄기",
+      "Icon": "imgs/toggle-icon",
+      "Tooltip": "VPN 켜기·끄기",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/toggle-key",
+          "ShowTitle": true,
+          "FontSize": 10,
+          "TitleAlignment": "bottom"
+        }
+      ]
+    },
+    {
+      "UUID": "com.hanamehalio.mudfishvpn.server",
+      "Name": "현재 중계 서버",
+      "Icon": "imgs/server-icon",
+      "Tooltip": "현재 중계 서버",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/server-key",
+          "ShowTitle": true,
+          "FontSize": 11,
+          "TitleAlignment": "middle"
+        }
+      ]
+    },
+    {
+      "UUID": "com.hanamehalio.mudfishvpn.relay",
+      "Name": "중계 서버 선택",
+      "Icon": "imgs/relay-icon",
+      "Tooltip": "중계 서버 선택",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/relay-key",
+          "ShowTitle": false
+        }
+      ],
+      "Encoder": {
+        "layout": "layouts/dial.json",
+        "TriggerDescription": {
+          "Rotate": "중계 서버 이동",
+          "Push": "눌러 적용·ON/OFF",
+          "Touch": "국가 필터"
+        }
+      },
+      "PropertyInspectorPath": "pi/dial.html"
+    },
+    {
+      "UUID": "com.hanamehalio.mudfishvpn.credit",
+      "Name": "크레딧 잔액",
+      "Icon": "imgs/credit-icon",
+      "Tooltip": "미꾸라지 크레딧 잔액",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/credit-key",
+          "ShowTitle": true,
+          "FontSize": 11,
+          "TitleAlignment": "middle"
+        }
+      ]
+    }
+  ]
+}
