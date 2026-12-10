@@ -71,3 +71,7 @@ node --test tests/         # 테스트 실행
 플러그인은 Node.js 20 런타임의 내장 모듈(`node:http`, `node:https`, `node:crypto`)만 사용하며
 npm 패키지에 의존하지 않습니다. 통신은 PC에서 실행 중인 미꾸라지 런처(`127.0.0.1:8282`)와
 미꾸라지 API(`*.mudfish.net`, `*.mudfish.uk`)로만 이루어지고, 그 밖의 서버로 정보를 보내지 않습니다.
+
+## 라이선스
+
+[MIT License](LICENSE) — Copyright (c) 2026 si0dev
