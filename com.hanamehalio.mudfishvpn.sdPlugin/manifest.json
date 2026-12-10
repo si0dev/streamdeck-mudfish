@@ -2,7 +2,7 @@
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "SDKVersion": 2,
   "UUID": "com.hanamehalio.mudfishvpn",
-  "Version": "1.0.0.0",
+  "Version": "1.1.0.0",
   "Name": "Mudfish VPN",
   "Author": "hanamehalio",
   "Description": "미꾸라지 VPN 연결과 중계 서버 제어",
@@ -78,9 +78,9 @@
       "Encoder": {
         "layout": "layouts/dial.json",
         "TriggerDescription": {
-          "Rotate": "중계 서버 이동",
-          "Push": "눌러 적용·ON/OFF",
-          "Touch": "국가 필터"
+          "Rotate": "서버 선택",
+          "Push": "적용 / ON·OFF",
+          "Touch": "적용 / ON·OFF"
         }
       },
       "PropertyInspectorPath": "pi/dial.html"

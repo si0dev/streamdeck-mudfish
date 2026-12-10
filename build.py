@@ -43,7 +43,7 @@ def manifest_check():
     forbidden='Bea'+'rer'
     assert not any(forbidden in p.read_text() for p in PLUGIN.rglob('*') if p.suffix in {'.js','.json','.html'})
     for slug in ('on','off','wait','warn','login','error'):image('imgs/'+slug,72)
-    assert m['Version']=='1.0.0.0' and enc['Encoder']['layout']=='layouts/dial.json'
+    assert m['Version']=='1.1.0.0' and enc['Encoder']['layout']=='layouts/dial.json'
     assert {p.name for p in (PLUGIN/'layouts').iterdir()}=={'dial.json'}
     assert 'setFeedbackLayout' not in js and 'name="size"' not in pi
     assert not re.search(r'child_process|\b(?:spawn|exec|execFile)\b|open -a|shell\.openExternal',js)
@@ -67,6 +67,6 @@ manifest_check()
 if '--check' not in sys.argv:
     plugin_files=[p for p in PLUGIN.rglob('*') if p.is_file() and p.name!='.DS_Store']
     write_zip(DIST/'MudfishVPN.streamDeckPlugin',plugin_files)
-    extra=[ROOT/'build.py',ROOT/'make-icons.py',*sorted((ROOT/'tests').glob('*.cjs')),*sorted((ROOT/'tests').glob('*.py')),ROOT/'tests'/'svg-fixtures.js']
+    extra=[ROOT/'build.py',ROOT/'make-icons.py',*sorted((ROOT/'tests').glob('*.cjs')),*sorted((ROOT/'tests').glob('*.py')),ROOT/'tests'/'svg-fixtures.js',ROOT/'LICENSE',ROOT/'README.md',*sorted((ROOT/'docs').glob('preview-*.png'))]
     write_zip(DIST/'MudfishVPN_source.zip',plugin_files+extra)
 

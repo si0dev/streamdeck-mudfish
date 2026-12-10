@@ -2,7 +2,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict'),http=require('node:http'),crypto=require('node:crypto'),{test}=require('node:test');
-const {createPlugin,makeApi,nodeLocation,relays,choices,settings,options,main,renderDial,dialServerName,dialPayload,renderServerKey,renderCreditKey}=require('../com.hanamehalio.mudfishvpn.sdPlugin/bin/plugin.js');
+const {createPlugin,makeApi,nodeLocation,relays,choices,settings,options,main,renderDial,dialServerName,dialPayload,renderServerKey,renderCreditKey,countryCatalog,countryName,badgeCountry}=require('../com.hanamehalio.mudfishvpn.sdPlugin/bin/plugin.js');
 const prefix='com.hanamehalio.mudfishvpn.';
 const catalog=[{sid:1,location:'KR Asia (Seoul - KT)'},{sid:2,location:'KR Asia (Busan - AWS)'},{sid:3,location:'JP Asia (Tokyo - AWS)'},{sid:4,location:'AE Middle East (Dubai - Aliyun)'},{sid:5,location:'KR Asia (Seoul - PBE)'},{sid:6,location:'KR Unknown'}];
 const ticks=[{sid:1,rttavg:37.8},{sid:2,rttavg:52},{sid:3,rttavg:44},{sid:4,rttavg:118},{sid:5,rttavg:1}];
@@ -12,9 +12,10 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function message(event,action='toggle',payload={},context='unit-'+action){return {event,context,action:prefix+action,payload};}
 async function listen(server){await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});return server.address().port;}
 function cleanUp(t,sv){t.after(()=>{sv.closeAllConnections?.();sv.close();});}
-async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silentInitially=false,...options}={}){
+async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silentInitially=false,publicFixture={staticnodes:clone(catalog)},...options}={}){
   let s=state(initial),silent=silentInitially,failStart=0,stallStart=false,failDb=false,stopStarted=false,startStarted=false,checks=0,failCentral=false,failRefresh=false;
   const calls=[], event=[];
+  let publicReply=publicFixture, publicFailure=false;
   const u={simpleConf:{adnmode:0,confSidfrom:1,confSidto:-1},progConf:{mudfishFullvpnSid:0},staticNodes:clone(catalog),
     items:[{iid:8,active:1,adnmode:0,confSidfrom:1,confSidto:-1,destinationRid:19}]};
   const handler=kind=>async(req,res)=>{
@@ -24,7 +25,11 @@ async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silen
       calls.push({kind,path:req.url,method:req.method,data,empty:!body,length:req.headers['content-length'],auth:req.headers.authorization});
       res.setHeader('content-type','application/json');
       let out={status:200};
-      if(kind==='central'){
+      if(req.url==='/api/staticnodes'){
+        assert.equal(req.method,'GET');assert.equal(req.headers.authorization,undefined);
+        if(publicFailure)res.statusCode=503;
+        out=publicReply;
+      }else if(kind==='central'){
         assert.equal(req.headers.authorization,s.jwt);
         if(req.url==='/graphql'){
           out={data:{user:data.variables?{item:{...u.items[0],autorefresh:0}}:u}};
@@ -58,10 +63,10 @@ async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silen
   };
   const local=http.createServer(handler('local')),central=http.createServer(handler('central'));
   const lp=await listen(local),cp=await listen(central);cleanUp(t,local);cleanUp(t,central);
-  const api=makeApi({base:'http://127.0.0.1:'+lp,centralOverride:'http://127.0.0.1:'+cp});
+  const api=makeApi({base:'http://127.0.0.1:'+lp,centralOverride:'http://127.0.0.1:'+cp,publicOverride:'http://127.0.0.1:'+cp+'/api/staticnodes'});
   const p=createPlugin({api,send:e=>event.push(e),timers:false,pollMs:8,waitMs:500,...options});
   t.after(p.close);
-  return {api,p,event,calls,u,silence:x=>{silent=x;},set:x=>Object.assign(s,x),failStart:(http=false)=>{failStart=http?2:1;},stall:()=>{stallStart=true;},failDb:()=>{failDb=true;},failRefresh:()=>{failRefresh=true;},failCentral:()=>{failCentral=true;}};
+  return {api,p,event,calls,u,publicCount:()=>calls.filter(x=>x.path==='/api/staticnodes').length,publicFail:()=>{publicFailure=true;},publicSet:x=>{publicReply=x;},silence:x=>{silent=x;},set:x=>Object.assign(s,x),failStart:(http=false)=>{failStart=http?2:1;},stall:()=>{stallStart=true;},failDb:()=>{failDb=true;},failRefresh:()=>{failRefresh=true;},failCentral:()=>{failCentral=true;}};
 }
 const lastTitle=o=>o.event.filter(x=>x.event==='setTitle').at(-1)?.payload.title;
 const imagePrefix='data:image/svg+xml;base64,';
@@ -140,17 +145,19 @@ test('location fields, absent RTT, PBE and provider-vs-ping ordering',()=>{
   assert.deepEqual(choices(l,settings({sort:'ping'})).map(n=>n.sid),[1,2,6]);
   assert.deepEqual(choices(l,settings({country:'ALL',preferred:'aws, skb'})).map(n=>n.sid),[3,2]);
 });
-test('dial rotate is cached, touch country cycles, PI settings exchange',async t=>{
+test('dial rotate is cached, PI country and other settings exchange',async t=>{
   const o=await mock(t);await o.p.handle(message('willAppear','relay'));assert.equal(lastDial(o).ping.value,'38ms');
   const old=o.calls.length;
   await o.p.handle(message('dialRotate','relay',{ticks:1}));assert.equal(lastDial(o).ping.value,'-');
   await o.p.handle(message('dialRotate','relay',{ticks:-1}));assert.equal(lastDial(o).apply.value,'적용됨');
-  await o.p.handle(message('touchTap','relay'));assert.equal(lastDial(o).country,'일본');
-  await o.p.handle(message('touchTap','relay'));assert.equal(lastDial(o).country,'전체');
-  await o.p.handle(message('touchTap','relay'));assert.equal(lastDial(o).country,'한국');
+  for(const [country,label] of [['JP','일본'],['ALL','전체'],['KR','한국']]){
+    await o.p.handle(message('sendToPlugin','relay',{type:'settings',settings:{country}}));
+    assert.equal(lastDial(o).country,label);
+  }
+  assert.equal(o.calls.length,old);
   await o.p.handle(message('propertyInspectorDidAppear','relay'));
   await o.p.handle(message('sendToPlugin','relay',{type:'settings',settings:{sort:'ping',preferred:'AWS'}}));
-  assert.equal(lastDial(o).server.value,'Busan · AWS');assert.equal(o.calls.length,old);
+  assert.equal(lastDial(o).server.value,'Busan · AWS');assert.equal(o.calls.length,old+1);
   assert.ok(o.event.some(x=>x.event==='getSettings'));
   assert.deepEqual(o.event.filter(x=>x.event==='sendToPropertyInspector').at(-1).payload.settings,{sort:'ping',preferred:'AWS',country:'KR'});
   assert.deepEqual(Object.keys(lastDial(o)).sort(),['apply','country','ping','server','vpn']);
@@ -295,7 +302,7 @@ test('104-01: single manifest pixmap gives all five visible elements and no layo
   const o=await mock(t);
   await dial(o,'willAppear',{settings:{size:'xlarge'}});
   await dial(o,'dialRotate',{ticks:1});
-  await dial(o,'touchTap');
+  await dial(o,'sendToPlugin',{type:'settings',settings:{country:'JP'}});
   assert.deepEqual(Object.keys(lastDial(o)).sort(),dialKeys);
   assert.equal(lastDial(o).country,'일본');
   assert.deepEqual(lastDial(o).vpn,{value:'OFF',background:'#2A2F3A',color:'#B9C2D0',font:{size:13}});
@@ -439,7 +446,7 @@ test('104-16: toggle never sets an image, and wait shows a percentage only',asyn
 test('102-17: four distinct actions and every declared image, including login and coin, is packaged at both scales',()=>{
   const root=path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin');
   const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.0.0.0');
+  assert.equal(m.Version,'1.1.0.0');
   assert.deepEqual(m.OS,[{Platform:'mac',MinimumVersion:'12'},{Platform:'windows',MinimumVersion:'10'}]);
   assert.deepEqual(m.Actions.map(a=>a.UUID).sort(),['credit','relay','server','toggle'].map(x=>prefix+x));
   assert.equal(m.Actions[0].States[0].FontSize,10);assert.equal(m.Actions[0].States[0].TitleAlignment,'bottom');
@@ -637,4 +644,82 @@ test('100-26: fixed SVG dial baselines move the server up and ping/country down'
     assert.ok(ping.y-ping.size>server.y);
     assert.ok(server.y-server.size>8+24);
   }
+});
+
+const lastPi=o=>o.event.filter(e=>e.event==='sendToPropertyInspector').at(-1).payload;
+test('110-01: catalog is deduplicated, Korean-sorted, preserves exact head and name fallback',()=>{
+  const rows=['US North','KR Asia','AE Middle East','JP Asia','DE Europe','DE Europe again','GB Europe','XX Unlisted','lowercase','INVALID',null].map(location=>({location}));
+  const {countries,found}=countryCatalog(rows);
+  assert.equal(found,7);
+  assert.deepEqual(countries.map(c=>c.code),['ALL','KR','JP','DE','US','AE','GB','XX']);
+  assert.deepEqual(countries.slice(0,3),[{code:'ALL',name:'전체'},{code:'KR',name:'한국'},{code:'JP',name:'일본'}]);
+  assert.deepEqual(countryCatalog([]).countries,countries.slice(0,3));
+  assert.equal(countryName('XX'),'XX');
+});
+test('110-02: arbitrary country preserved, country-only changes merge and empty lists never write',async t=>{
+  assert.equal(settings({country:'DE'}).country,'DE');assert.equal(settings({country:'ALL'}).country,'ALL');
+  for(const invalid of ['kr','DEU',' DE','DE\n',null,19,['DE']])assert.equal(settings({country:invalid}).country,'KR');
+  assert.equal(badgeCountry('CF'),'CF');
+  const o=await mock(t);
+  o.u.staticNodes.push({sid:31,location:'DE Europe (Berlin - AWS)'},{sid:32,location:'CF Africa (Bangui - AWS)'});
+  o.u.simpleConf.confSidfrom=31;
+  await dial(o,'willAppear',{settings:{country:'DE',sort:'ping',preferred:'AWS'}});
+  assert.equal(lastDial(o).country,'독일');
+  assert.equal(lastDial(o).server.value,'Berlin · AWS');
+  await o.p.handle(message('willAppear','server'));
+  assert.equal(readText(lastKeySvg(o,'server'),'country')[0].value,'독일');
+  await dial(o,'sendToPlugin',{type:'settings',settings:{country:'CF'}});
+  assert.equal(lastDial(o).country,'CF');
+  assert.deepEqual(lastPi(o).settings,{country:'CF',sort:'ping',preferred:'AWS'});
+  await dial(o,'sendToPlugin',{type:'settings',settings:{country:'NZ'}});
+  assert.equal(lastDial(o).country,'뉴질랜드');assert.equal(lastDial(o).server.value,'서버 없음');
+  const calls=o.calls.length;
+  await dial(o,'dialRotate',{ticks:1});assert.equal(o.calls.length,calls);
+  await dial(o,'touchTap');assert.deepEqual(paths(o),[]);assert.equal(lastDial(o).server.value,'서버 없음');
+});
+test('110-03: PI includes public countries; 6h cache, reduced retries and account/default fallbacks',async t=>{
+  let now=0;
+  const o=await mock(t,{}, {now:()=>now,publicFixture:{staticnodes:[{location:'AU Australia'},{location:'US North'}]}});
+  o.u.staticNodes.push({sid:7,location:'DE Europe (Berlin - AWS)'});
+  await dial(o,'willAppear');
+  await Promise.all([dial(o,'propertyInspectorDidAppear'),dial(o,'sendToPlugin',{type:'ready'})]);
+  assert.equal(o.publicCount(),1);
+  assert.deepEqual(lastPi(o).countries.map(c=>c.code),['ALL','KR','JP','US','AU']);
+  const request=o.calls.find(x=>x.path==='/api/staticnodes');
+  assert.equal(request.method,'GET');assert.equal(request.auth,undefined);assert.equal(request.data,undefined);
+  now=6*60*60*1000-1;
+  await dial(o,'propertyInspectorDidAppear');assert.equal(o.publicCount(),1);
+  now++;o.publicFail();
+  await dial(o,'propertyInspectorDidAppear');assert.equal(o.publicCount(),2);
+  assert.ok(lastPi(o).countries.some(c=>c.code==='DE'));
+  assert.ok(!lastPi(o).countries.some(c=>c.code==='AU'));
+  await dial(o,'propertyInspectorDidAppear');assert.equal(o.publicCount(),2);
+  const none=await mock(t,{isSignedIn:false});none.publicFail();
+  await dial(none,'willAppear');await dial(none,'propertyInspectorDidAppear');
+  assert.deepEqual(lastPi(none).countries.map(c=>c.code),['ALL','KR','JP']);
+});
+test('110-04: tap and dial press share the four paths; hold never acts',async t=>{
+  for(const running of [false,true])for(const different of [false,true]){
+    const results=[];
+    for(const event of ['touchTap','dialDown']){
+      const o=await mock(t,running?on:{});
+      await dial(o,'willAppear');
+      if(different)await dial(o,'dialRotate',{ticks:-1});
+      const before=o.calls.length;await dial(o,'touchTap',{hold:true});assert.equal(o.calls.length,before);
+      await dial(o,event);
+      assert.equal(lastDial(o).country,'한국');
+      results.push([paths(o),lastDial(o).vpn.value,lastDial(o).apply.value]);
+    }
+    const expected=different?['/simple/conf','/do/db/simple_conf',running?'/do/rt/refresh':'/do/mudfish/start']:[running?'/do/mudfish/stop':'/do/mudfish/start'];
+    assert.deepEqual(results[0],results[1]);assert.deepEqual(results[0][0],expected);
+  }
+});
+test('110-05: manifest and willAppear use matching new trigger descriptions',async t=>{
+  const m=JSON.parse(fs.readFileSync(path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin/manifest.json'),'utf8'));
+  assert.equal(m.Version,'1.1.0.0');
+  const value={rotate:'서버 선택',push:'적용 / ON·OFF',touch:'적용 / ON·OFF'};
+  const strings=m.Actions.find(a=>a.UUID===prefix+'relay').Encoder.TriggerDescription;
+  assert.deepEqual(strings,{Rotate:value.rotate,Push:value.push,Touch:value.touch});
+  const o=await mock(t);await dial(o,'willAppear');
+  assert.deepEqual(o.event.find(e=>e.event==='setTriggerDescription').payload,value);
 });

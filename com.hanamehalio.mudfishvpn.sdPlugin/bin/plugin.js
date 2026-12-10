@@ -3,6 +3,8 @@ const http=require('node:http'), https=require('node:https'), crypto=require('no
 const BASE='com.hanamehalio.mudfishvpn';
 const UUID={toggle:BASE+'.toggle', server:BASE+'.server', relay:BASE+'.relay', credit:BASE+'.credit'};
 const STATUS='/do/mudrun/status', RTT='/do/rtt/staticnodes';
+const PUBLIC_NODES='https://mudfish.net/api/staticnodes', COUNTRY_TTL_MS=6*60*60*1000;
+const RELAY_TRIGGERS={rotate:'서버 선택',push:'적용 / ON·OFF',touch:'적용 / ON·OFF'};
 const QUERY='query { user { items { iid name active adnmode confSidfrom confSidto destinationRid } progConf { mudfishFullvpnSid } simpleConf { adnmode confSidfrom confSidto } staticNodes { sid location } } }';
 const CREDIT_QUERY='query { user { payCredits payCurrency dataPlan } }';
 const ITEM_QUERY='query ItemConfig($iid: Int!) { user { item(iid: $iid) { iid active adnmode autorefresh destinationRid } } }';
@@ -98,7 +100,7 @@ function httpJson(url,method='GET',body,auth,timeoutMs=LOCAL_TIMEOUT_MS){
     req.end(bytes??undefined);
   });
 }
-function makeApi({base='http://127.0.0.1:8282', httpCall=httpJson, centralOverride}={}){
+function makeApi({base='http://127.0.0.1:8282', httpCall=httpJson, centralOverride, publicOverride}={}){
   const local=async(path,method,body)=>{
     try{return await httpCall(new URL(path,base),method,body,undefined,LOCAL_TIMEOUT_MS);}
     catch(e){if(e.code==='REFUSED'||e.code==='TIMEOUT')throw new Fault('OFFLINE');throw e;}
@@ -122,7 +124,8 @@ function makeApi({base='http://127.0.0.1:8282', httpCall=httpJson, centralOverri
     if(!r?.data?.user)throw new Fault('QUERY');
     return r.data.user;
   }
-  return {local,status,central,user};
+  const publicNodes=()=>httpCall(new URL(publicOverride||PUBLIC_NODES),'GET',undefined,undefined,CENTRAL_TIMEOUT_MS);
+  return {local,status,central,user,publicNodes};
 }
 
 
@@ -224,8 +227,24 @@ function relays(user, samples){
   const map=new Map((Array.isArray(samples)?samples:[]).filter(r=>validId(r.sid)&&r.rttavg!==null&&r.rttavg!==''&&r.rttavg!==undefined&&Number.isFinite(Number(r.rttavg))&&Number(r.rttavg)>=0).map(r=>[Number(r.sid),Number(r.rttavg)]));
   return (Array.isArray(user?.staticNodes)?user.staticNodes:[]).filter(n=>validId(n.sid)&&Number(n.sid)>0&&typeof n.location==='string'&&!n.location.toUpperCase().includes("PBE")).map(n=>({sid:Number(n.sid),...nodeLocation(n.location),rtt:map.get(Number(n.sid))}));
 }
+const isCountryCode=code=>typeof code==='string'&&code.length===2&&/^[A-Z]{2}$/.test(code);
+const COUNTRY_HEAD=['ALL','KR','JP'];
+const REGION_NAMES=new Intl.DisplayNames(['ko'],{type:'region',fallback:'none'});
+const countryName=code=>code==='ALL'?'전체':code==='KR'?'한국':code==='JP'?'일본':
+  isCountryCode(code)?(REGION_NAMES.of(code)||code):'전체';
+const badgeCountry=code=>{
+  const name=countryName(code);
+  return [...name].length>6?code:name;
+};
+function countryCatalog(nodes){
+  const codes=new Set(Array.isArray(nodes)?nodes.map(n=>nodeLocation(n?.location).country).filter(isCountryCode):[]);
+  const head=COUNTRY_HEAD.map(code=>({code,name:countryName(code)}));
+  const rest=[...codes].filter(code=>!COUNTRY_HEAD.includes(code)).map(code=>({code,name:countryName(code)}));
+  rest.sort((a,b)=>a.name.localeCompare(b.name,'ko')||a.code.localeCompare(b.code,'en'));
+  return {countries:[...head,...rest],found:codes.size};
+}
 function settings(s){
-  return {sort:s?.sort==='ping'?'ping':'provider',preferred:clean(s?.preferred).slice(0,180),country:['KR','JP','ALL'].includes(s?.country)?s.country:'KR'};
+  return {sort:s?.sort==='ping'?'ping':'provider',preferred:clean(s?.preferred).slice(0,180),country:(s?.country==='ALL'||isCountryCode(s?.country))?s.country:'KR'};
 }
 function choices(rows,s){
   const prefs=s.preferred.toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
@@ -279,6 +298,7 @@ function progressPercent(p){
 const KEY_ERROR={OFFLINE:'런처\n미실행',SIGNIN:'로그인\n필요'};
 function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,waitMs=60000,noticeMs=4000}={}){
   const contexts=new Map();let busy=false, stateJob, dataJob;
+  let publicCountries, publicUntil=-Infinity, retryCountriesAt=-Infinity, countriesJob;
   let data={user:null,rtts:[],stamp:-Infinity,mode:null}, rttStamp=-Infinity;
   let disposed=false;
   const active=c=>!disposed&&contexts.get(c.id)===c;
@@ -304,10 +324,10 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
   function feedback(c){
     const rows=choices(c.nodes,c.settings);
     if(!rows.some(x=>x.sid===c.preview))c.preview=rows.some(x=>x.sid===c.applied)?c.applied:rows[0]?.sid;
-    const n=rows.find(x=>x.sid===c.preview), geo={KR:'한국',JP:'일본',ALL:'전체'};
+    const n=rows.find(x=>x.sid===c.preview);
     const apply=c.vpn===VPN.offline?DIAL_ERROR.OFFLINE:
       (c.notice||c.progress||(n&&n.sid===c.applied?'적용됨':'선택'));
-    const svg=renderDial({vpn:c.vpn,apply,server:dialServerName(n),rtt:n?.rtt,country:geo[c.settings.country]});
+    const svg=renderDial({vpn:c.vpn,apply,server:dialServerName(n),rtt:n?.rtt,country:badgeCountry(c.settings.country)});
     if(svg===c.lastSvg)return;
     c.lastSvg=svg;
     emit(c,'setFeedback',dialPayload(svg));
@@ -367,12 +387,13 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       if(c.action===UUID.server){
         const n=rows.find(x=>x.sid===sid);
         const name=n?keyServerName(n):sid===-1?(target?'자동 선택':'서버 없음'):'서버 '+sid;
-        c.keyCountry=n?.country==='KR'?'한국':n?.country==='JP'?'일본':'전체';
+        c.keyCountry=badgeCountry(n?.country||'ALL');
         c.keyName=name;
         keyImage(c,renderServerKey({name,country:c.keyCountry,rtt:n?.rtt,wrap:Boolean(n)}));
       }else{
         c.nodes=rows;c.applied=sid;
         feedback(c);
+        if(c.piOpen)pi(c);
       }
     })();
     c.refreshing=run;
@@ -516,13 +537,38 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       }
     }finally{busy=false;c.changing=false;}
   }
-  function pi(c){if(active(c))send({event:'sendToPropertyInspector',context:c.id,action:c.action,payload:{settings:c.settings}});}
+  function pi(c){
+    const countries=now()<publicUntil?publicCountries:countryCatalog(data.user?.staticNodes).countries;
+    if(active(c))send({event:'sendToPropertyInspector',context:c.id,action:c.action,payload:{settings:c.settings,countries}});
+  }
+  function refreshCountries(){
+    if(countriesJob)return countriesJob;
+    if(now()<publicUntil||now()<retryCountriesAt)return;
+    countriesJob=(async()=>{
+      try{
+        const result=await api.publicNodes();
+        const {countries,found}=countryCatalog(result?.staticnodes);
+        if(!found)throw new Fault('RESPONSE');
+        publicCountries=countries;
+        publicUntil=now()+COUNTRY_TTL_MS;
+      }catch{
+        retryCountriesAt=now()+60000;
+      }
+    })().finally(()=>{countriesJob=null;});
+    return countriesJob;
+  }
+  async function openPi(c){
+    c.piOpen=true;
+    emit(c,'getSettings');
+    pi(c);
+    const pending=refreshCountries();
+    if(pending){await pending;if(c.piOpen)pi(c);}
+  }
   function save(c,value){
     c.settings=settings({...c.settings,...value});
     emit(c,'setSettings',c.settings);
     feedback(c);pi(c);
   }
-  const countries=['KR','JP','ALL'];
   async function handle(msg){
     const id=msg.context, action=msg.action, payload=msg.payload??{};
     if(typeof id!=='string'||disposed)return;
@@ -534,7 +580,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       contexts.set(id,c);
       if(timers){c.timer=setInterval(()=>{void refresh(c);},action===UUID.credit?60000:3000);c.timer.unref?.();}
       if(action===UUID.relay){
-        emit(c,'setTriggerDescription',{rotate:'중계 서버 이동',push:'눌러 적용·ON/OFF',touch:'국가 필터'});
+        emit(c,'setTriggerDescription',RELAY_TRIGGERS);
         emit(c,'getSettings');
       }
       await refresh(c);return;
@@ -546,20 +592,19 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     if(msg.event==='keyUp'||msg.event==='dialUp')return;
     if(c.action!==UUID.relay)return;
     if(msg.event==='didReceiveSettings'){
-      c.settings=settings(payload.settings);feedback(c);pi(c);return;
+      c.settings=settings({...c.settings,...payload.settings});feedback(c);pi(c);return;
     }
-    if(msg.event==='propertyInspectorDidAppear'){emit(c,'getSettings');pi(c);return;}
+    if(msg.event==='propertyInspectorDidAppear'){await openPi(c);return;}
+    if(msg.event==='propertyInspectorDidDisappear'){c.piOpen=false;return;}
     if(msg.event==='sendToPlugin'){
       if(payload.type==='settings'&&payload.settings&&typeof payload.settings==='object'){
-        const {sort,preferred}=payload.settings;
-        save(c,{sort,preferred});
-      }else if(payload.type==='ready'){emit(c,'getSettings');pi(c);}
+        const patch={};
+        for(const key of ['sort','preferred','country'])if(Object.hasOwn(payload.settings,key))patch[key]=payload.settings[key];
+        save(c,patch);
+      }else if(payload.type==='ready')await openPi(c);
       return;
     }
     if(c.changing)return;
-    if(msg.event==='touchTap'&&!payload.hold){
-      save(c,{country:countries[(countries.indexOf(c.settings.country)+1)%countries.length]});return;
-    }
     if(msg.event==='dialRotate'){
       const rows=choices(c.nodes,c.settings);
       if(!rows.length)return;
@@ -568,7 +613,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       c.preview=rows[((i+ticks)%rows.length+rows.length)%rows.length].sid;
       feedback(c);return;
     }
-    if(msg.event==='dialDown'){const sid=c.preview;await mutate(c,()=>dialPress(c,sid));}
+    if(msg.event==='dialDown'||(msg.event==='touchTap'&&!payload.hold)){await mutate(c,()=>dialPress(c,c.preview));}
   }
   const close=()=>{disposed=true;for(const c of contexts.values())disposeContext(c);};
   return {handle,close};
@@ -590,5 +635,5 @@ async function main(opts,api){
 if(require.main===module) Promise.resolve().then(()=>main(options(process.argv.slice(2)))).catch(()=>{
   process.stderr.write('Mudfish VPN: Stream Deck 연결 실패\n');process.exitCode=1;
 });
-module.exports={makeApi,createPlugin,nodeLocation,relays,choices,settings,options,main,renderDial,dialServerName,dialPayload,renderCreditKey,renderServerKey};
+module.exports={makeApi,createPlugin,nodeLocation,relays,choices,settings,options,main,renderDial,dialServerName,dialPayload,renderCreditKey,renderServerKey,countryCatalog,countryName,badgeCountry};
 
