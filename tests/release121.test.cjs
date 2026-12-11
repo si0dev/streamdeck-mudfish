@@ -16,32 +16,20 @@ test('KR suffixes, unaffected forms and PBE filtering',()=>{
   assert.equal(relays({staticNodes:[{sid:17,location:pbe}]},[]).length,0);
 });
 const server=dialServerName(nodeLocation('KR Asia (S. Korea - GNJ IDC) 10'));
-test('B dial: connected uses gold cost, live RTT and compact rates without country; selection keeps country/ping',()=>{
-  const dial=(apply,vpn='연결됨')=>renderDial({vpn,apply,server,rtt:apply==='선택'?12:28,country:'한국',estimate:'예상 -12원',down:'128 KB/s',up:'24 KB/s'});
-  const live=dial('적용됨');
+test('B dial: connected uses gold cost, live RTT and total without country; selection keeps country/ping',()=>{
+  const dial=(apply,vpn='연결됨',total)=>renderDial({vpn,apply,server,rtt:apply==='선택'?12:28,country:'한국',estimate:'예상 -12원',total});
+  const live=dial('적용됨','연결됨','15.5 MB');
   assert.match(live,/id="estimate"><rect x="108" y="8" width="84" height="24" rx="12" fill="#2A2212" stroke="#5B4518"\/><text x="150" y="24.5"[^>]*font-size="11.5"[^>]*>예상 -12원/);
-  assert.match(live,/GNJ IDC 10.*x="12" y="87"[^>]*>RTT 28ms.*x="190" y="87"[^>]*>.*▼ 128KB\/s.*▲ 24KB\/s/);
-  const fallback=svg=>{
-    assert.match(svg,/<g id="ping"><text [^>]*font-size="13.5" font-weight="800"[^>]*>RTT 28ms/);
-    assert.match(svg,/<g id="rates"><text (?![^>]*transform=)[^>]*font-size="11.5" font-weight="700"/);
-  };
-  fallback(live);
-  const withRates=(down,up,rtt=28)=>renderDial({vpn:'연결됨',apply:'적용됨',server,rtt,down,up});
-  fallback(withRates('1.2 MB/s','512 B/s'));
-  for(const values of [['999.9 KB/s','24 KB/s',28],['123456.8 MB/s','987654.2 MB/s',2799]]){
-    const longer=withRates(...values);
-    assert.match(longer,/<g id="ping"><text [^>]*font-size="13.5"/);
-    assert.match(longer,/<g id="rates"><text [^>]*font-size="11.5"[^>]*transform="translate\(190 0\) scale\(0\./);
-  }
-  assert.doesNotMatch(live,/id="country"|한국|id="apply"/);
+  assert.match(live,/GNJ IDC 10.*x="12" y="90"[^>]*>RTT 28ms.*x="188" y="90"[^>]*>15.5 MB/);
+  assert.doesNotMatch(live,/id="country"|한국|id="apply"|id="rates"|[▼▲]/);
   for(const [v,a] of [['연결됨','선택'],['미연결','적용됨'],['연결중','연결 45%'],['연결됨','저장 실패']]){
-    const svg=dial(a,v);
+    const svg=dial(a,v,'15.5 MB');
     assert.match(svg,/PING (12|28)ms.*한국/);
-    assert.doesNotMatch(svg,/id="(estimate|rates)"/);
+    assert.doesNotMatch(svg,/id="(estimate|rates|total)"|[▼▲]/);
     if(a==='선택')assert.match(svg,/id="apply".*>선택/);
   }
   const missing=renderDial({vpn:'연결됨',apply:'적용됨',server});
-  assert.match(missing,/예상 —.*RTT -ms.*▼ —.*▲ —/);
+  assert.match(missing,/예상 —.*RTT -ms.*id="total".*>—/);
 });
 test('keypads: fitted traffic, RTT label, free Full VPN and PING label',()=>{
   const estimate=trafficEstimate(0,{dataPlan:'PPT',progConf:{mudfishFullvpnVid:4}});
@@ -82,7 +70,7 @@ function host(t){
     while(!check()&&Date.now()<deadline)await new Promise(r=>setTimeout(r,15));
     assert.ok(check(),'condition satisfied after relay tick');
   };
-  return {send,svg,count,feedback,wait,set:s=>{status=s;},rates:()=>{
+  return {send,svg,count,feedback,wait,set:s=>{status=s;},advanceTraffic:()=>{
     net={ibytes:net.ibytes+262144,obytes:net.obytes+49152};stamp+=2000;
   },step:ms=>{stamp+=ms;},ping:r=>{ping=r;}};
 }
@@ -91,16 +79,18 @@ test('dial-only polls on existing timer, updates values, dedupes feedback and ne
   await o.send('willAppear');
   assert.equal(o.count('enriched'),1);assert.equal(o.count('user'),0);
   assert.equal(o.count(net),1);assert.equal(o.count(ping),1);
-  assert.match(o.svg(),/예상 -12원.*RTT 28ms.*0KB\/s/);
-  o.rates();
+  assert.match(o.svg(),/예상 -12원.*RTT 28ms.*45\.5 MB/);
+  o.advanceTraffic();
   await o.wait(()=>o.count(net)===2);
-  assert.match(o.svg(),/▼ 128KB\/s.*▲ 24KB\/s/);
+  assert.match(o.svg(),/id="total".*>45\.8 MB/);
+  assert.doesNotMatch(o.svg(),/[▼▲]|id="rates"/);
   await o.send('didReceiveSettings','relay',{settings:{country:'KR'}});
   const old=o.feedback().length;
   await o.send('didReceiveSettings','relay',{settings:{country:'KR'}});
   assert.equal(o.feedback().length,old);
   await o.send('dialRotate','relay',{ticks:1});
   assert.match(o.svg(),/선택.*PING 12ms.*한국/);
+  assert.doesNotMatch(o.svg(),/id="total"/);
   await o.wait(()=>o.count('status')===3);
   assert.equal(o.count(net),2);assert.equal(o.count(ping),2);
   o.set({...statusOn,core_running:false});

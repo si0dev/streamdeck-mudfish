@@ -4,23 +4,17 @@ const {renderDial,renderTrafficKey}=require('../com.hanamehalio.mudfishvpn.sdPlu
 const base={server:{value:'KT07 IDC',size:26},country:'한국'};
 const group=(svg,id)=>svg.match(new RegExp('<g id="'+id+'">.*?</g>'))[0];
 
-test('v1.2.2 dial: the device screenshot values use full size; wide pairs give way without changing anchors',()=>{
-  const draw=(rtt,down,up)=>renderDial({...base,vpn:'연결됨',apply:'적용됨',rtt,down,up});
-  const regular=draw(9,'47 B/s','47 B/s');
-  assert.match(group(regular,'ping'),/x="12" y="87"[^>]*font-size="15.5" font-weight="800"[^>]*>RTT 9ms/);
-  const rates=group(regular,'rates');
-  assert.match(rates,/x="190" y="87"[^>]*font-size="12.5" font-weight="700" letter-spacing="-0.57" text-anchor="end"/);
-  assert.match(rates,/#93C5FD">▼ 47B\/s.*#C4B5FD">  ▲ 47B\/s/);
-  assert.doesNotMatch(rates,/transform=/);
-  const firstReduction=draw(9,'128 KB/s','12 KB/s');
-  assert.match(group(firstReduction,'ping'),/font-size="15.5"/);
-  assert.match(group(firstReduction,'rates'),/font-size="11.5"/);
-  assert.doesNotMatch(group(firstReduction,'rates'),/transform=/);
-  const fallback=draw(28,'128 KB/s','24 KB/s');
-  assert.match(group(fallback,'ping'),/font-size="13.5"/);
-  assert.match(group(fallback,'rates'),/font-size="11.5"/);
-  assert.doesNotMatch(group(fallback,'rates'),/transform=/);
-  assert.match(group(draw(2799,'1023 MB/s','999.9 MB/s'),'rates'),/scale\(0\./);
+test('dial: connected RTT and total keep both anchors and fixed sizes on the longest reference pair',()=>{
+  const draw=(rtt,total)=>renderDial({...base,vpn:'연결됨',apply:'적용됨',rtt,total});
+  for(const [rtt,total] of [[9,'159 KB'],[28,'15.5 MB'],[2799,'999.9 GB']]){
+    const svg=draw(rtt,total), ping=group(svg,'ping'), volume=group(svg,'total');
+    assert.match(ping,/x="12" y="90"[^>]*font-size="17" font-weight="700"[^>]*text-anchor="start"/);
+    assert.ok(ping.includes('>RTT '+rtt+'ms</text>'));
+    assert.match(volume,/x="188" y="90"[^>]*font-size="14" font-weight="600" fill="#CBD5E1" text-anchor="end"/);
+    assert.ok(volume.includes('>'+total+'</text>'));
+    assert.doesNotMatch(ping+volume,/transform=/);
+    assert.doesNotMatch(svg,/id="rates"|[▼▲]/);
+  }
 });
 
 test('v1.2.2 dial: selection and disconnected use 17px PING and retain the country',()=>{

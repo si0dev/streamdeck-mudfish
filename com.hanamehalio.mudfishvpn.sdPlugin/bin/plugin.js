@@ -165,8 +165,7 @@ const card=(w,h,r,border='#334155')=>CARD_GRADIENT+`<rect x="2" y="2" width="${w
 const pingColor=rtt=>rtt===undefined?'#8A94A6':rtt<150?'#7FE3A3':rtt<300?'#F5C06A':'#F08A8A';
 const dataImage=svg=>'data:image/svg+xml;base64,'+Buffer.from(svg,'utf8').toString('base64');
 const pingLabel=rtt=>rtt===undefined?'-ms':Math.round(rtt)+'ms';
-const compactRate=value=>value.replace(/\s/g,'');
-function renderDial({vpn,apply,server,rtt,country,estimate='예상 —',down='—',up='—'}){
+function renderDial({vpn,apply,server,rtt,country,estimate='예상 —',total='—'}){
   const allInOne=vpn===VPN.on&&apply==='적용됨';
   const [vpnBg,vpnFg,dot]=VPN_COLORS[vpn];
   const [applyBg,applyFg]=apply==='선택'?['#2A2F3A','#C3CBD8']:
@@ -180,24 +179,13 @@ function renderDial({vpn,apply,server,rtt,country,estimate='예상 —',down='�
   const ew=Math.min(cw,192-(8+left+8)), ex=192-ew;
   const costText=fitSvgLabel(estimate,ew-16,10.5,11.5);
   const estimatePill=`<g id="estimate"><rect x="${ex}" y="8" width="${ew}" height="24" rx="12" fill="#2A2212" stroke="#5B4518"/>${svgText(costText.value,ex+ew/2,24.5,costText.size,700,'#FCD34D','middle')}</g>`;
-  const rttText='RTT '+pingLabel(rtt), d='▼ '+compactRate(down), u='▲ '+compactRate(up);
-  const rates=d+'  '+u;
-  // Use measured advances for the compact telemetry line, with a small tracking
-  // adjustment on rates to keep the same glyph sizes across font fallbacks.
-  const em={'▼':.70,'▲':.70,'/':.40,' ':.26,'.':.28,R:.67,T:.61,K:.66,M:.91,B:.66,G:.71,m:.88,s:.48,'-':.38,'—':1};
-  const lineUnits=text=>[...text].reduce((sum,ch)=>sum+(em[ch]??(/[0-9]/.test(ch)?.56:.70)),0);
-  const rttUnits=lineUnits(rttText), rateUnits=lineUnits(rates);
-  const lineWidth=190-12-4, overlaps=(r,p)=>rttUnits*r+rateUnits*p>lineWidth;
-  const rateSize=overlaps(15.5,12.5)?11.5:12.5, rttSize=overlaps(15.5,rateSize)?13.5:15.5;
-  const rateScale=Math.min(1,(lineWidth-rttUnits*rttSize)/Math.max(1,rateUnits*rateSize));
-  const liveRates=`<g id="rates"><text x="190" y="87" font-family="${DIAL_FONT}" font-size="${rateSize}" font-weight="700" letter-spacing="-0.57" text-anchor="end" xml:space="preserve"${rateScale<1?` transform="translate(190 0) scale(${rateScale.toFixed(4)} 1) translate(-190 0)"`:''}><tspan fill="#93C5FD">${xml(d)}</tspan><tspan fill="#C4B5FD">  ${xml(u)}</tspan></text></g>`;
   return '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'+
     card(196,96,10)+
     `<g id="vpn">${pill(8,left,vpnBg)}<circle cx="19" cy="20" r="3.5" fill="${dot}"/>${svgText(vpn,26,baseline,13,700,vpnFg)}</g>`+
     (allInOne?estimatePill:apply==='적용됨'?'':`<g id="apply">${pill(rightX,right,applyBg)}${svgText(apply,192-right/2,baseline,13,700,applyFg,'middle')}</g>`)+
     `<g id="server">${svgServerText(server.value,14,+(52+server.size*.35).toFixed(2),server.size,180,undefined,allInOne?dialNameWidth:dialWidth)}</g>`+
-    (allInOne?`<g id="ping">${svgText(rttText,12,87,rttSize,800,pingColor(rtt))}</g>`+liveRates:
-      `<g id="ping">${svgText('PING '+pingLabel(rtt),12,90,17,700,pingColor(rtt))}</g>`+
+    `<g id="ping">${svgText((allInOne?'RTT ':'PING ')+pingLabel(rtt),12,90,17,700,pingColor(rtt))}</g>`+
+    (allInOne?`<g id="total">${svgText(total,188,90,14,600,'#CBD5E1','end')}</g>`:
       `<g id="country">${svgText(country,186,90,14,600,'#90CCE3','end')}</g>`)+'</svg>';
 }
 function dialPayload(svg){return {canvas:dataImage(svg)};}
@@ -511,11 +499,11 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const applied=c.applied;
     const [[raw,points],cached]=await Promise.all([readTraffic(s,VPN.on),getTrafficUser(s,trafficKey(s,VPN.on),false)]);
     if(!active(c)||!dialMayPoll(c)||c.applied!==applied)return;
-    const {total,down,up}=sampleTraffic(c,raw,VPN.on);
+    const {total}=sampleTraffic(c,raw,VPN.on);
     // Relay polling supplies fresh active-item/config data; the shared traffic query supplies extra fields.
     const user={items:f.user?.items?.map(item=>({...item,destinationKey:cached?.items?.find(row=>row.iid===item.iid&&row.destinationRid===item.destinationRid)?.destinationKey}))};
     const rtt=trafficRtt(points,user,s,[],now());
-    c.trafficView={down,up,rtt,estimate:total===undefined?'예상 —':trafficEstimate(total,cached)};
+    c.trafficView={total,rtt,estimate:total===undefined?'예상 —':trafficEstimate(total,cached)};
     feedback(c);
   }
   async function refreshTraffic(c,s,force){
@@ -578,7 +566,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const telemetry=c.trafficView;
     const rtt=dialIsApplied(c)?telemetry?.rtt??(validTrafficRtt(n?.rtt)?n.rtt:undefined):n?.rtt;
     const svg=renderDial({vpn:c.vpn,apply,server:dialServerName(n),rtt,country:badgeCountry(c.settings.country),
-      estimate:telemetry?.estimate,down:telemetry?.down,up:telemetry?.up});
+      estimate:telemetry?.estimate,total:telemetry?.total===undefined?undefined:trafficTotal(telemetry.total)});
     if(svg===c.lastSvg)return;
     c.lastSvg=svg;
     emit(c,'setFeedback',dialPayload(svg));
