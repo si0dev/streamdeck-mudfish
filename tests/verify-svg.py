@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 
 ns = '{http://www.w3.org/2000/svg}'
 samples = json.load(sys.stdin)
-assert len(samples) == 20
+assert len(samples) == 25
 for sample in samples:
     svg = sample['svg']
     kind, encoded = sample['canvas'].split(',', 1)
@@ -15,11 +15,11 @@ for sample in samples:
     root = ET.fromstring(svg)
     w,h=str(sample['width']),str(sample['height'])
     assert root.tag == ns + 'svg' and root.attrib == {'width':w,'height':h,'viewBox':f'0 0 {w} {h}'}
-    allowed={'svg','g','rect','circle','text','path','defs','linearGradient','stop'}
+    allowed={'svg','g','rect','circle','text','path','defs','linearGradient','stop','tspan'}
     assert {el.tag[len(ns):] for el in root.iter()} <= allowed
     groups = {g.get('id'): g for g in root.findall(ns+'g')}
     if sample['sample'].startswith('dial'):
-        assert set(groups) == ({'vpn','server','ping','country'} if sample['sample']=='dial1' else {'vpn','apply','server','ping','country'})
+        assert set(groups) == ({'vpn','estimate','server','ping','rates'} if sample['sample'] in {'dial1','dial7','dial8','dial9'} else {'vpn','apply','server','ping','country'})
     elif sample['sample'].startswith('server'):
         assert set(groups) == ({'country','server','offline'} if sample['sample']=='server3' else {'country','server','ping'})
     elif sample['sample'].startswith('traffic'):

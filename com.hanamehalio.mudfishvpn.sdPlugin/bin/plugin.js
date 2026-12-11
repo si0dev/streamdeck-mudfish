@@ -152,34 +152,57 @@ const XML={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 const xml=value=>String(value).replace(/[&<>"'\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/gu,ch=>XML[ch]??'�');
 const dialWidth=(text,size)=>dialWidthUnits(text)*size/100;
 const svgText=(value,x,y,size,weight,fill,anchor='start')=>`<text x="${x}" y="${y}" font-family="${DIAL_FONT}" font-size="${size}" font-weight="${weight}" fill="${fill}" text-anchor="${anchor}">${xml(value)}</text>`;
-function svgServerText(value,x,y,size,maxWidth,color='#F5F8FC'){
+const dialNameWidth=(text,size)=>dialWidth(text,size)+[...text].reduce((n,ch)=>
+  n+(/[WM]/.test(ch)?48:/[A-Z]/.test(ch)?14:/[mw]/.test(ch)?43:/[a-z]/.test(ch)?6:0),0)*size/100;
+function svgServerText(value,x,y,size,maxWidth,color='#F5F8FC',measure=dialWidth){
   const text=svgText(value,x,y,size,700,color);
   // Leave a little room for renderers whose bold glyphs are wider than our estimate.
-  const scale=Math.min(1,(maxWidth-8)/Math.max(1,dialWidth(value,size)));
+  const scale=Math.min(1,(maxWidth-8)/Math.max(1,measure(value,size)));
   return scale===1?text:text.replace('<text ',`<text transform="translate(${x} 0) scale(${scale.toFixed(4)} 1) translate(-${x} 0)" `);
 }
 const CARD_GRADIENT='<defs><linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1E2534"/><stop offset="1" stop-color="#171C28"/></linearGradient></defs>';
 const card=(w,h,r,border='#334155')=>CARD_GRADIENT+`<rect x="2" y="2" width="${w}" height="${h}" rx="${r}" fill="url(#card)" stroke="${border}" stroke-width="1"/>`;
 const pingColor=rtt=>rtt===undefined?'#8A94A6':rtt<150?'#7FE3A3':rtt<300?'#F5C06A':'#F08A8A';
 const dataImage=svg=>'data:image/svg+xml;base64,'+Buffer.from(svg,'utf8').toString('base64');
-function renderDial({vpn,apply,server,rtt,country}){
+const pingLabel=rtt=>rtt===undefined?'-ms':Math.round(rtt)+'ms';
+const compactRate=value=>value.replace(/\s/g,'');
+function renderDial({vpn,apply,server,rtt,country,estimate='예상 —',down='—',up='—'}){
+  const allInOne=vpn===VPN.on&&apply==='적용됨';
   const [vpnBg,vpnFg,dot]=VPN_COLORS[vpn];
   const [applyBg,applyFg]=apply==='선택'?['#2A2F3A','#C3CBD8']:
     (/^연결 \d+%$/.test(apply)||['적용 중','해제 중','처리 중'].includes(apply))?['#4A3410','#FFE3AE']:[ERROR_BG,ERROR_FG];
   const pillWidth=text=>Math.min(92,Math.max(48,dialWidth(text,13)+24));
   const left=pillWidth(vpn),right=pillWidth(apply),rightX=192-right,baseline=+(20+13*.35).toFixed(2);
   const pill=(x,w,bg)=>`<rect x="${x}" y="8" width="${w}" height="24" rx="12" fill="${bg}"/>`;
+  const cost=fitSvgLabel(estimate,120,10.5,11.5);
+  const cw=Math.min(130,Math.max(84,Math.ceil(dialWidth(cost.value,cost.size)+16)));
+  // Keep the right pill clear of the VPN pill, including for long currency amounts.
+  const ew=Math.min(cw,192-(8+left+8)), ex=192-ew;
+  const costText=fitSvgLabel(estimate,ew-16,10.5,11.5);
+  const estimatePill=`<g id="estimate"><rect x="${ex}" y="8" width="${ew}" height="24" rx="12" fill="#2A2212" stroke="#5B4518"/>${svgText(costText.value,ex+ew/2,24.5,costText.size,700,'#FCD34D','middle')}</g>`;
+  const rttText='RTT '+pingLabel(rtt), d='▼ '+compactRate(down), u='▲ '+compactRate(up);
+  const rates=d+'  '+u;
+  // Use measured advances for the compact telemetry line, with a small tracking
+  // adjustment on rates to keep the same glyph sizes across font fallbacks.
+  const em={'▼':.70,'▲':.70,'/':.40,' ':.26,'.':.28,R:.67,T:.61,K:.66,M:.91,B:.66,G:.71,m:.88,s:.48,'-':.38,'—':1};
+  const lineUnits=text=>[...text].reduce((sum,ch)=>sum+(em[ch]??(/[0-9]/.test(ch)?.56:.70)),0);
+  const rttUnits=lineUnits(rttText), rateUnits=lineUnits(rates);
+  const lineWidth=190-12-4, overlaps=(r,p)=>rttUnits*r+rateUnits*p>lineWidth;
+  const rateSize=overlaps(13.5,11.5)?10.5:11.5, rttSize=overlaps(13.5,rateSize)?12.5:13.5;
+  const rateScale=Math.min(1,(lineWidth-rttUnits*rttSize)/Math.max(1,rateUnits*rateSize));
+  const liveRates=`<g id="rates"><text x="190" y="87" font-family="${DIAL_FONT}" font-size="${rateSize}" font-weight="700" letter-spacing="-0.57" text-anchor="end" xml:space="preserve"${rateScale<1?` transform="translate(190 0) scale(${rateScale.toFixed(4)} 1) translate(-190 0)"`:''}><tspan fill="#93C5FD">${xml(d)}</tspan><tspan fill="#C4B5FD">  ${xml(u)}</tspan></text></g>`;
   return '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'+
     card(196,96,10)+
     `<g id="vpn">${pill(8,left,vpnBg)}<circle cx="19" cy="20" r="3.5" fill="${dot}"/>${svgText(vpn,26,baseline,13,700,vpnFg)}</g>`+
-    (apply==='적용됨'?'':`<g id="apply">${pill(rightX,right,applyBg)}${svgText(apply,192-right/2,baseline,13,700,applyFg,'middle')}</g>`)+
-    `<g id="server">${svgServerText(server.value,14,+(52+server.size*.35).toFixed(2),server.size,180)}</g>`+
-    `<g id="ping">${svgText(rtt===undefined?'-':Math.round(rtt)+'ms',14,90,20,700,pingColor(rtt))}</g>`+
-    `<g id="country">${svgText(country,186,90,14,600,'#90CCE3','end')}</g></svg>`;
+    (allInOne?estimatePill:apply==='적용됨'?'':`<g id="apply">${pill(rightX,right,applyBg)}${svgText(apply,192-right/2,baseline,13,700,applyFg,'middle')}</g>`)+
+    `<g id="server">${svgServerText(server.value,14,+(52+server.size*.35).toFixed(2),server.size,180,undefined,allInOne?dialNameWidth:dialWidth)}</g>`+
+    (allInOne?`<g id="ping">${svgText(rttText,12,87,rttSize,800,pingColor(rtt))}</g>`+liveRates:
+      `<g id="ping">${svgText('PING '+pingLabel(rtt),12,90,20,700,pingColor(rtt))}</g>`+
+      `<g id="country">${svgText(country,186,90,14,600,'#90CCE3','end')}</g>`)+'</svg>';
 }
 function dialPayload(svg){return {canvas:dataImage(svg)};}
 function fitSvgLabel(value,maxWidth,minSize,maxSize){
-  const size=Math.max(minSize,Math.min(maxSize,Math.floor(maxWidth*100/Math.max(1,dialWidthUnits(value)))));
+  const size=dialWidth(value,maxSize)<=maxWidth?maxSize:Math.max(minSize,Math.floor(maxWidth*100/Math.max(1,dialWidthUnits(value))));
   if(dialWidth(value,size)<=maxWidth)return {value,size};
   let left=maxWidth-dialWidth('…',size), short='';
   for(const ch of value){
@@ -212,19 +235,20 @@ function renderServerKey({name,country,rtt,offline=false,error=offline,wrap=true
   }).join('');
   const status='런처 미실행', width=dialWidth(status,14)+16;
   const bottom=offline?`<g id="offline"><rect x="12" y="104" width="${width}" height="24" rx="12" fill="${ERROR_BG}"/>${svgText(status,12+width/2,120.9,14,700,ERROR_FG,'middle')}</g>`:
-    `<g id="ping">${svgText(ping({rtt}),12,126,26,700,pingColor(rtt))}</g>`;
+    `<g id="ping">${svgServerText('PING '+pingLabel(rtt),12,126,20,122,pingColor(rtt),dialNameWidth)}</g>`;
   return keyCard(`<g id="country">${svgText(country,12,26,22,600,'#90CCE3')}</g><g id="server">${server}</g>${bottom}`,error?ERROR_BORDER:undefined);
 }
 function clean(x){return String(x??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim();}
 function nodeLocation(value){
   const location=clean(value), match=location.match(/^([A-Z]{2})(?=\s|\(|$)\s*/);
   const country=match?.[1]??'', remainder=location.slice(match?.[0].length??0).trim();
-  const detail=remainder.match(/^(.*?)\s*\(([^()]*)\)\s*$/);
+  const detail=remainder.match(/^(.*?)\s*\(([^()]*)\)\s*(.*)$/);
   let region=detail?detail[1].trim():remainder, city='', provider='';
   if(detail){
     const split=detail[2].lastIndexOf(' - ');
     if(split>=0){city=detail[2].slice(0,split).trim();provider=detail[2].slice(split+3).trim();}
     else city=detail[2].trim();
+    provider=[provider,detail[3].trim()].filter(Boolean).join(' ');
   }
   return {location,country,region,city,provider};
 }
@@ -327,7 +351,7 @@ function trafficEstimate(bytes,u){
   if(u.dataPlan!=='PPT')return '정액제';
   const offer=u.progConf?.mudfishFullvpnVid;
   if(!counter(offer))return '예상 —';
-  if(offer>0)return '예상 -';
+  if(offer>0)return '무료 VPN';
   if(!counter(bytes)||!counter(u.payExchangeRateto))return '예상 —';
   const value=creditAmount(-bytes*2*135/(1024**3)*u.payExchangeRateto,u.payCurrency);
   return '예상 '+(value==='—'||value.startsWith('-')?value:'-'+value);
@@ -349,9 +373,9 @@ function trafficRtt(points,u,s,rtts,stamp){
 function renderTrafficKey({vpn=VPN.off,error,total='—',down='—',up='—',estimate='예상 —',rtt,netUnavailable=false}={}){
   const connected=vpn===VPN.on, waiting=vpn===VPN.wait, gray=!waiting&&!connected;
   const [bg,fg]=error?[ERROR_BG,ERROR_FG]:connected?['#17332A','#7FE3A3']:VPN_COLORS[waiting?VPN.wait:VPN.off];
-  const label=error?LABEL[error]||'요청 실패':connected?rtt===undefined?'-ms':Math.round(rtt)+'ms':vpn;
+  const label=error?LABEL[error]||'요청 실패':connected?'RTT '+pingLabel(rtt):vpn;
   const size=error&&dialWidth(label,14)+20>108?13:14;
-  const w=Math.min(connected?60:error?108:86,Math.max(44,Math.ceil(dialWidth(label,size)+(connected?24:20))));
+  const w=Math.min(connected?86:error?108:86,Math.max(44,Math.ceil(dialWidth(label,size)+(connected?14:20))));
   const center=12+w/2;
   const scale=Math.min(1,(w-10)/dialWidth(label,size));
   const statusText=svgText(label,center,30,size,700,fg,'middle');
@@ -366,15 +390,15 @@ function renderTrafficKey({vpn=VPN.off,error,total='—',down='—',up='—',est
   return keyCard(
     `<g id="traffic-status">${rect(12,14,w,22,11,bg)}${fittedStatus}</g>`+
     `<g id="traffic-total">${fittedVolume}</g>`+
-    `<g id="traffic-rates">${rect(12,42,120,52,10,'#131823','#263042')}${svgText('▼ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':down),22,68,15,600,'#93C5FD')}${svgText('▲ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':up),22,86,15,600,'#C4B5FD')}</g>`+
-    `<g id="traffic-estimate">${rect(12,102,120,28,9,gray||error?'#2A2F3A':'#2A2212',gray||error?'#3A4351':'#5B4518')}${svgText(fitted.value,72,121,fitted.size,700,gray||error?'#B9C2D0':'#FCD34D','middle')}</g>`,error?ERROR_BORDER:undefined);
+    `<g id="traffic-rates">${rect(10,40,124,58,10,'#131823','#263042')}${svgServerText('▼ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':down),20,69,17,114,'#93C5FD')}${svgServerText('▲ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':up),20,90,17,114,'#C4B5FD')}</g>`+
+    `<g id="traffic-estimate">${rect(10,104,124,28,9,gray||error?'#2A2F3A':'#2A2212',gray||error?'#3A4351':'#5B4518')}${svgText(fitted.value,72,121,fitted.size,700,gray||error?'#B9C2D0':'#FCD34D','middle')}</g>`,error?ERROR_BORDER:undefined);
 }
 const KEY_ERROR={OFFLINE:'런처\n미실행',SIGNIN:'로그인\n필요'};
 function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,waitMs=60000,noticeMs=4000}={}){
   const contexts=new Map();let busy=false, stateJob, dataJob, progressJob, startUnconfirmed=false;
   let publicCountries, publicUntil=-Infinity, retryCountriesAt=-Infinity, countriesJob;
   let data={user:null,rtts:[],stamp:-Infinity,statusKey:null}, rttStamp=-Infinity;
-  let disposed=false, coreTransition=false, trafficCache, trafficJob, trafficRtts, trafficRttJob;
+  let disposed=false, coreTransition=false, trafficCache, trafficJob, trafficRtts, trafficRttJob, trafficRead;
   const active=c=>!disposed&&contexts.get(c.id)===c;
   function emit(c,event,payload){if(active(c))send({event,context:c.id,...(payload?{payload}:{})});}
   function keyTitle(c,title){emit(c,'setTitle',{title,target:0});}
@@ -396,7 +420,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     }
     return {vpn,percent};
   }
-  async function getData(s,view,force=false){
+  async function getData(s,view,force=false,wantsTraffic=false){
     const statusKey=JSON.stringify([s.core_running,s.show_confprogress===true,s.item_conf_mode,view.vpn===VPN.on]);
     while(dataJob){
       const shared=await dataJob;
@@ -408,7 +432,12 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     if(!askUser&&!askRtt)return data;
     dataJob=(async()=>{
       // An enriched in-flight traffic request also satisfies the relay projection.
-      const ask=()=>trafficJob?.promise.then(user=>user??api.user(s))??api.user(s);
+      const ask=()=>{
+        const key=trafficKey(s,view.vpn);
+        const pending=trafficJob?.key===key?trafficJob.promise:
+          wantsTraffic&&(trafficCache?.key!==key||t-trafficCache.stamp>=TRAFFIC_USER_TTL_MS)?getTrafficUser(s,key,false):null;
+        return pending?.then(user=>user??api.user(s))??api.user(s);
+      };
       const [user,rtt]=await Promise.all([askUser?ask():data.user,askRtt?api.local(RTT).catch(()=>null):null]);
       if(askRtt)rttStamp=t;
       data={user,stamp:askUser?t:data.stamp,statusKey,rtts:askRtt?(Array.isArray(rtt?.rtts)?rtt.rtts:[]):data.rtts};
@@ -436,10 +465,52 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       trafficRtts={stamp:now(),rows};return rows;
     }).finally(()=>{trafficRttJob=null;}));
   }
+  const trafficKey=(s,vpn)=>JSON.stringify([vpn,s.core_running,s.item_conf_mode,trafficDevice(s)]);
+  function readTraffic(s,vpn){
+    const key=trafficKey(s,vpn);
+    if(trafficRead?.key===key)return trafficRead.promise;
+    const job={key};
+    job.promise=Promise.all([
+      api.local('/do/status/netstat/'+trafficDevice(s),'POST',{}).then(value=>({value,stamp:now()})).catch(()=>null),
+      vpn===VPN.on?api.local('/do/status/pingstat').catch(()=>null):null
+    ]).finally(()=>{if(trafficRead===job)trafficRead=null;});
+    trafficRead=job;
+    return job.promise;
+  }
+  function sampleTraffic(c,raw,vpn){
+    const net=raw?.value;
+    if(!counter(net?.ibytes)||!counter(net?.obytes)||!counter(net.ibytes+net.obytes))return {};
+    let down,up;
+    if(vpn===VPN.on){
+      const last=c.trafficSample;
+      c.trafficSample={rx:net.ibytes,tx:net.obytes,stamp:raw.stamp};
+      if(last){
+        const dt=(raw.stamp-last.stamp)/1000;
+        down=dt>=0.2&&dt<=10?Math.max(0,net.ibytes-last.rx)/dt:null;
+        up=dt>=0.2&&dt<=10?Math.max(0,net.obytes-last.tx)/dt:null;
+      }
+    }
+    return {total:net.ibytes+net.obytes,down:trafficRate(down),up:trafficRate(up)};
+  }
+  const dialIsApplied=c=>c.vpn===VPN.on&&!c.notice&&!c.progress&&!c.statusProgress&&
+    c.preview!==undefined&&c.preview===c.applied;
+  const dialMayPoll=c=>!coreTransition&&!c.changing&&dialIsApplied(c);
+  async function refreshDialTraffic(c,s,f){
+    if(!active(c)||!dialMayPoll(c))return;
+    const applied=c.applied;
+    const [[raw,points],cached]=await Promise.all([readTraffic(s,VPN.on),getTrafficUser(s,trafficKey(s,VPN.on),false)]);
+    if(!active(c)||!dialMayPoll(c)||c.applied!==applied)return;
+    const {total,down,up}=sampleTraffic(c,raw,VPN.on);
+    // Relay polling supplies fresh active-item/config data; the shared traffic query supplies extra fields.
+    const user={items:f.user?.items?.map(item=>({...item,destinationKey:cached?.items?.find(row=>row.iid===item.iid&&row.destinationRid===item.destinationRid)?.destinationKey}))};
+    const rtt=trafficRtt(points,user,s,[],now());
+    c.trafficView={down,up,rtt,estimate:total===undefined?'예상 —':trafficEstimate(total,cached)};
+    feedback(c);
+  }
   async function refreshTraffic(c,s,force){
     const vpn=coreTransition?VPN.wait:(await observeCore(s)).vpn;
     if(!active(c))return;
-    const key=JSON.stringify([vpn,s.core_running,s.item_conf_mode,trafficDevice(s)]);
+    const key=trafficKey(s,vpn);
     const changed=c.trafficStatus!==key;
     c.trafficStatus=key;
     if(changed||vpn!==VPN.on)c.trafficSample=null;
@@ -448,34 +519,17 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
       keyImage(c,renderTrafficKey({vpn}));
       return;
     }
-    const [raw,points,user]=await Promise.all([
-      api.local('/do/status/netstat/'+trafficDevice(s),'POST',{}).then(value=>({value,stamp:now()})).catch(()=>null),
-      vpn===VPN.on?api.local('/do/status/pingstat').catch(()=>null):null,
-      getTrafficUser(s,key,force)
-    ]);
+    const [[raw,points],user]=await Promise.all([readTraffic(s,vpn),getTrafficUser(s,key,force)]);
     if(!active(c))return;
-    const net=raw?.value;
-    const hasNet=counter(net?.ibytes)&&counter(net?.obytes)&&counter(net.ibytes+net.obytes);
-    let total,down,up;
-    if(hasNet){
-      total=net.ibytes+net.obytes;
-      if(vpn===VPN.on){
-        const last=c.trafficSample;
-        c.trafficSample={rx:net.ibytes,tx:net.obytes,stamp:raw.stamp};
-        if(last){
-          const dt=(raw.stamp-last.stamp)/1000;
-          down=dt>=0.2&&dt<=10?Math.max(0,net.ibytes-last.rx)/dt:null;
-          up=dt>=0.2&&dt<=10?Math.max(0,net.obytes-last.tx)/dt:null;
-        }
-      }
-    }
+    const {total,down,up}=sampleTraffic(c,raw,vpn);
+    const hasNet=total!==undefined;
     let rtt;
     if(vpn===VPN.on){
       rtt=trafficRtt(points,user,s,[],now());
       if(rtt===undefined&&user&&Number(selected(s,user).target?.confSidfrom)>0)rtt=trafficRtt(null,user,s,await getTrafficRtts(),now());
     }
     keyImage(c,renderTrafficKey({vpn,rtt,total:hasNet?trafficTotal(total):'—',
-      netUnavailable:!hasNet,down:hasNet?trafficRate(down):'—',up:hasNet?trafficRate(up):'—',
+      netUnavailable:!hasNet,down,up,
       estimate:hasNet?trafficEstimate(total,user):'예상 —'}));
   }
   function followRelay(c,sid){
@@ -495,6 +549,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const changed=c.applied!==sid, goingOn=view.vpn===VPN.on&&c.vpn!==VPN.on;
     const recentlyRotated=now()-(c.lastRotate??-Infinity)<ROTATE_GRACE_MS;
     if(goingOn||changed&&(view.vpn===VPN.on||!recentlyRotated||c.preview===c.applied))followRelay(c,sid);
+    if(changed){c.trafficView=null;c.trafficSample=null;}
     c.nodes=rows;c.applied=sid;c.vpn=view.vpn;
     c.statusProgress=view.vpn===VPN.wait&&view.percent!==null?'연결 '+view.percent+'%':null;
     if(c.routePending){c.progress=null;c.routePending=false;}
@@ -508,7 +563,11 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
     const n=rows.find(x=>x.sid===c.preview)||(pinned?(c.nodes.find(x=>x.sid===c.preview)||{sid:c.preview,location:'서버 '+c.preview}):undefined);
     const apply=c.vpn===VPN.offline?DIAL_ERROR.OFFLINE:
       (c.notice||c.progress||c.statusProgress||(n&&n.sid===c.applied?'적용됨':'선택'));
-    const svg=renderDial({vpn:c.vpn,apply,server:dialServerName(n),rtt:n?.rtt,country:badgeCountry(c.settings.country)});
+    if(!dialIsApplied(c)){c.trafficView=null;c.trafficSample=null;}
+    const telemetry=c.trafficView;
+    const rtt=dialIsApplied(c)?telemetry?.rtt??(validTrafficRtt(n?.rtt)?n.rtt:undefined):n?.rtt;
+    const svg=renderDial({vpn:c.vpn,apply,server:dialServerName(n),rtt,country:badgeCountry(c.settings.country),
+      estimate:telemetry?.estimate,down:telemetry?.down,up:telemetry?.up});
     if(svg===c.lastSvg)return;
     c.lastSvg=svg;
     emit(c,'setFeedback',dialPayload(svg));
@@ -570,12 +629,16 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
         c.statusProgress=view.vpn===VPN.wait&&view.percent!==null?'연결 '+view.percent+'%':null;
         feedback(c);
       }
-      const f=await getData(s,view,force);
+      const wantsTraffic=view.vpn===VPN.on&&!coreTransition&&[...contexts.values()].some(peer=>
+        peer.action===UUID.relay&&!peer.changing&&!peer.notice&&!peer.progress&&
+        (peer.applied===undefined||peer.vpn!==VPN.on||dialMayPoll(peer)));
+      const f=await getData(s,view,force,wantsTraffic);
       if(!active(c)||c.changing)return;
       const rows=relays(f.user,f.rtts), {target}=selected(s,f.user), sid=Number(target?.confSidfrom??-1);
       for(const peer of contexts.values()){
         if(peer.action===UUID.relay||peer.action===UUID.server)renderSnapshot(peer,view,rows,target,sid);
       }
+      if(c.action===UUID.relay&&view.vpn===VPN.on)await refreshDialTraffic(c,s,f);
     })();
     c.refreshing=run;
     try{await run;}catch(e){if(active(c)&&!c.changing){
@@ -703,6 +766,7 @@ function createPlugin({send,api=makeApi(),now=Date.now,timers=true,pollMs=1000,w
         check(await api.central(s,'/item/conf',body));savedCentrally=true;
       }
       data.stamp=-Infinity;
+      c.trafficView=null;c.trafficSample=null;
       c.applied=sid;
       if(!active(c))return;
       if(s.core_running){

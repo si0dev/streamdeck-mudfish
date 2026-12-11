@@ -62,6 +62,8 @@ async function mock(t,initial={},{samples=ticks,progress={count:2,total:4},silen
           case '/do/mudfish/stop':
             assert.equal(req.headers['content-length'],'0');stopStarted=true;startStarted=false;break;
           case '/do/rtt/staticnodes':out={rtts:samples};break;
+          case '/do/status/netstat/ath':case '/do/status/netstat/msk':case '/do/status/netstat/bge':out={ibytes:1024,obytes:2048};break;
+          case '/do/status/pingstat':out=[];break;
           case '/do/db/simple_conf':case '/do/db/item_conf':if(failDb){res.statusCode=409;out={unused:'history table not available'};}break;
           case '/do/rt/refresh':
             if(routeLag)await pause(routeLag);
@@ -107,10 +109,10 @@ function fromFeedback(payload){
     const decoded=value.replace(/&(?:amp|lt|gt|quot|#39);/g,c=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'"})[c]);
     return {value:decoded,background:group.match(/<rect [^>]*fill="([^"]+)"/)?.[1],color:attr('fill'),font:{size:Number(attr('font-size'))}};
   };
-  return {vpn:read('vpn'),apply:read('apply'),server:read('server'),ping:read('ping'),country:read('country').value};
+  return {vpn:read('vpn'),apply:read('apply'),server:read('server'),ping:read('ping'),country:read('country')?.value};
 }
 const lastDial=o=>fromFeedback(o.event.filter(x=>x.event==='setFeedback').at(-1)?.payload);
-const writers=o=>o.calls.filter(x=>x.method==='POST'&&x.path!=='/graphql'||x.path==='/do/rt/refresh');
+const writers=o=>o.calls.filter(x=>x.method==='POST'&&x.path!=='/graphql'&&!x.path.startsWith('/do/status/netstat/')||x.path==='/do/rt/refresh');
 test('toggle OFF → progress → ON / stop → OFF with empty local POSTs',async t=>{
   const o=await mock(t);
   await o.p.handle(message('willAppear'));assert.equal(lastTitle(o),'');
@@ -139,7 +141,7 @@ test('start rejection, expiry and disappear cancel transition paths',async t=>{
   const count=c.event.length;await task;await pause(20);assert.equal(c.event.length,count);
 });
 test('server shows configured relay and RTT, immediate key refresh uses exact query',async t=>{
-  const o=await mock(t);await o.p.handle(message('willAppear','server'));assert.equal(keyServer(o),'Seoul KT');assert.equal(keyPing(o),'38ms');
+  const o=await mock(t);await o.p.handle(message('willAppear','server'));assert.equal(keyServer(o),'Seoul KT');assert.equal(keyPing(o),'PING 38ms');
   const n=o.calls.length;
   await o.p.handle(message('keyDown','server'));
   const k=o.calls.slice(n);
@@ -159,9 +161,9 @@ test('location fields, absent RTT, PBE and provider-vs-ping ordering',()=>{
   assert.deepEqual(choices(l,settings({country:'ALL',preferred:'aws, skb'})).map(n=>n.sid),[3,2]);
 });
 test('dial rotate is cached, PI country and other settings exchange',async t=>{
-  const o=await mock(t);await o.p.handle(message('willAppear','relay'));assert.equal(lastDial(o).ping.value,'38ms');
+  const o=await mock(t);await o.p.handle(message('willAppear','relay'));assert.equal(lastDial(o).ping.value,'PING 38ms');
   const old=o.calls.length;
-  await o.p.handle(message('dialRotate','relay',{ticks:1}));assert.equal(lastDial(o).ping.value,'-');
+  await o.p.handle(message('dialRotate','relay',{ticks:1}));assert.equal(lastDial(o).ping.value,'PING -ms');
   await o.p.handle(message('dialRotate','relay',{ticks:-1}));assert.equal(lastDial(o).apply,undefined);
   for(const [country,label] of [['JP','일본'],['ALL','전체'],['KR','한국']]){
     await o.p.handle(message('sendToPlugin','relay',{type:'settings',settings:{country}}));
@@ -297,10 +299,10 @@ test('B: passes exact budgets and separates local and central connection faults'
 test('C: country-like Korean city uses provider on keypad and dial; Seoul still uses city',async t=>{
   const o=await mock(t);
   o.u.staticNodes[0].location='KR Asia (S. Korea - KT06 IDC)';
-  await o.p.handle(message('willAppear','server'));assert.equal(keyServer(o),'KT06 IDC');assert.equal(keyPing(o),'38ms');
+  await o.p.handle(message('willAppear','server'));assert.equal(keyServer(o),'KT06 IDC');assert.equal(keyPing(o),'PING 38ms');
   await o.p.handle(message('willAppear','relay'));assert.equal(lastDial(o).server.value,'KT06 IDC');
   o.u.staticNodes[0].location='KR Asia (Seoul - KT)';
-  await o.p.handle(message('keyDown','server'));assert.equal(keyServer(o),'Seoul KT');assert.equal(keyPing(o),'38ms');
+  await o.p.handle(message('keyDown','server'));assert.equal(keyServer(o),'Seoul KT');assert.equal(keyPing(o),'PING 38ms');
   console.log('C: KR Asia (S. Korea - KT06 IDC) -> KT06 IDC (key and dial), Seoul KT unchanged');
 });
 
@@ -462,7 +464,7 @@ test('104-16: toggle never sets an image, and wait shows a percentage only',asyn
 test('102-17: five distinct actions and every declared image, including login and coin, is packaged at both scales',()=>{
   const root=path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin');
   const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.2.0.0');
+  assert.equal(m.Version,'1.2.1.0');
   assert.deepEqual(m.OS,[{Platform:'mac',MinimumVersion:'12'},{Platform:'windows',MinimumVersion:'10'}]);
   assert.deepEqual(m.Actions.map(a=>a.UUID).sort(),['credit','relay','server','toggle','traffic'].map(x=>prefix+x));
   assert.equal(m.Actions[0].States[0].FontSize,10);assert.equal(m.Actions[0].States[0].TitleAlignment,'bottom');
@@ -549,7 +551,7 @@ test('104-19: pill labels, colors, geometry and SVG escaping',()=>{
   for(const [rtt,color] of [[149,'#7FE3A3'],[299,'#F5C06A'],[300,'#F08A8A'],[undefined,'#8A94A6']]){
     const svg=renderDial({vpn:'연결됨',apply:'적용됨',server,rtt,country:'일본'});
     const state=fromFeedback(dialPayload(svg));
-    assert.equal(state.ping.color,color);assert.equal(state.ping.font.size,20);
+    assert.equal(state.ping.color,color);assert.equal(state.ping.font.size,13.5);
     assert.doesNotMatch(svg,/<circle[^>]*cx="106"/);
   }
 });
@@ -659,7 +661,7 @@ test('100-26: fixed SVG dial baselines move the server up and ping/country down'
     const svg=renderDial({vpn:'연결됨',apply:'적용됨',server:{value:'Tokyo · AWS',size},rtt:45,country:'일본'});
     const [server]=readText(svg,'server'),[ping]=readText(svg,'ping'),[country]=readText(svg,'country');
     assert.equal(server.y,52+size*.35);assert.equal(server.size,size);
-    assert.deepEqual([ping.y,ping.size,country.y,country.size],[90,20,90,14]);
+    assert.deepEqual([ping.y,ping.size,country],[87,13.5,undefined]);
     assert.ok(ping.y-ping.size>server.y);
     assert.ok(server.y-server.size>8+24);
   }
@@ -726,7 +728,7 @@ test('110-04: tap and dial press share the four paths; hold never acts',async t=
       if(different)await dial(o,'dialRotate',{ticks:-1});
       const before=o.calls.length;await dial(o,'touchTap',{hold:true});assert.equal(o.calls.length,before);
       await dial(o,event);
-      assert.equal(lastDial(o).country,'한국');
+      assert.equal(lastDial(o).country,lastDial(o).vpn.value==='연결됨'?undefined:'한국');
       results.push([paths(o),lastDial(o).vpn.value,lastDial(o).apply?.value]);
     }
     const expected=different?['/simple/conf','/do/db/simple_conf',running?'/do/rt/refresh':'/do/mudfish/start']:[running?'/do/mudfish/stop':'/do/mudfish/start'];
@@ -735,7 +737,7 @@ test('110-04: tap and dial press share the four paths; hold never acts',async t=
 });
 test('110-05: VPN dial manifest name, tooltip and runtime trigger descriptions agree',async t=>{
   const m=JSON.parse(fs.readFileSync(path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin/manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.2.0.0');
+  assert.equal(m.Version,'1.2.1.0');
   const value={rotate:'서버 선택',push:'서버 적용 / 연결·해제',touch:'서버 적용 / 연결·해제'};
   const action=m.Actions.find(a=>a.UUID===prefix+'relay');
   assert.equal(action.Name,'VPN 다이얼');assert.equal(action.Tooltip,'VPN 다이얼');
@@ -816,7 +818,7 @@ test('111-06: dashboard ON outside country is pinned only for display; next rota
   await dial(o,'willAppear');await oServer(o,'willAppear');
   o.set(on);o.u.simpleConf.confSidfrom=3;
   await oServer(o,'keyDown');
-  assert.equal(lastDial(o).server.value,'Tokyo · AWS');assert.equal(lastDial(o).country,'한국');
+  assert.equal(lastDial(o).server.value,'Tokyo · AWS');assert.equal(lastDial(o).country,undefined);
   assert.equal(lastDial(o).vpn.value,'연결됨');assert.equal(lastDial(o).apply,undefined);
   assert.ok(!o.event.some(x=>x.event==='setSettings'));
   await dial(o,'dialRotate',{ticks:1});
@@ -874,7 +876,8 @@ test('111-11: only nonroutine right pills are drawn, and server errors use the s
   const base={vpn:'연결됨',server:{value:'Seoul KT',size:26},rtt:38,country:'한국'};
   const hidden=renderDial({...base,apply:'적용됨'});
   assert.doesNotMatch(hidden,/<g id="apply"|적용됨/);
-  assert.equal((hidden.match(/<rect /g)||[]).length,2); // Card and left pill only.
+  assert.match(hidden,/id="estimate".*예상 —/);
+  assert.equal((hidden.match(/<rect /g)||[]).length,3); // Card, left VPN pill and right estimate.
   for(const apply of ['선택','연결 45%','요청 실패','서버 목록','런처 미실행']){
     const svg=renderDial({...base,apply});
     const text=fromFeedback(dialPayload(svg)).apply;

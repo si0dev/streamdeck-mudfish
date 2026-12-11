@@ -51,7 +51,7 @@ test('traffic estimate uses dashboard formula and handles plan, currency, free F
   assert.equal(trafficEstimate(1024**3,{...user,payCurrency:'CNY',payExchangeRateto:0.1}),'예상 -¥27');
   assert.equal(trafficEstimate(0,{...user,payCurrency:'JPY'}),'예상 -¥0');
   assert.equal(trafficEstimate(1024**3,{...user,dataPlan:'SUB'}),'정액제');
-  assert.equal(trafficEstimate(1024**3,{...user,progConf:{mudfishFullvpnVid:42}}),'예상 -');
+  assert.equal(trafficEstimate(1024**3,{...user,progConf:{mudfishFullvpnVid:42}}),'무료 VPN');
   for(const u of [undefined,{}, {...user,progConf:{}},{...user,payExchangeRateto:null}])assert.equal(trafficEstimate(1024**3,u),'예상 —');
 });
 test('traffic only uses latest array sample for active item; timestamp/range and applied-SID fallback',()=>{
@@ -123,12 +123,12 @@ test('traffic bad netstat is neutral; status and sign-in faults are red, RTT fal
 });
 test('traffic SVG follows D1 coordinates and colors; unavailable RTT is -ms',()=>{
   const svg=renderTrafficKey({vpn:'연결됨',total:'15.5 MB',down:'128 KB/s',up:'24 KB/s',estimate:'예상 -12원'});
-  assert.match(svg,/x="12" y="14" width="(?:4[4-9]|5[0-9]|60)" height="22" rx="11" fill="#17332A"/);
-  assert.match(svg,/#7FE3A3" text-anchor="middle">-ms/);
-  assert.match(svg,/x="12" y="42" width="120" height="52" rx="10" fill="#131823" stroke="#263042"/);
-  assert.match(svg,/x="22" y="68" [^>]+#93C5FD[^>]+>▼ 128 KB\/s/);
-  assert.match(svg,/x="22" y="86" [^>]+#C4B5FD[^>]+>▲ 24 KB\/s/);
-  assert.match(svg,/x="12" y="102" width="120" height="28" rx="9" fill="#2A2212" stroke="#5B4518"/);
+  assert.match(svg,/x="12" y="14" width="(?:[4-7][0-9]|8[0-6])" height="22" rx="11" fill="#17332A"/);
+  assert.match(svg,/#7FE3A3" text-anchor="middle">RTT -ms/);
+  assert.match(svg,/x="10" y="40" width="124" height="58" rx="10" fill="#131823" stroke="#263042"/);
+  assert.match(svg,/x="20" y="69" [^>]*font-size="17" font-weight="700" fill="#93C5FD[^>]+>▼ 128 KB\/s/);
+  assert.match(svg,/x="20" y="90" [^>]*font-size="17" font-weight="700" fill="#C4B5FD[^>]+>▲ 24 KB\/s/);
+  assert.match(svg,/x="10" y="104" width="124" height="28" rx="9" fill="#2A2212" stroke="#5B4518"/);
   assert.match(svg,/x="72" y="121" [^>]+#FCD34D[^>]+>예상 -12원/);
 });
 test('native toggle follows confirmed state, avoids duplicate sends and never writes images',async t=>{
