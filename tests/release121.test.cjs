@@ -21,22 +21,18 @@ test('B dial: connected uses gold cost, live RTT and compact rates without count
   const live=dial('적용됨');
   assert.match(live,/id="estimate"><rect x="108" y="8" width="84" height="24" rx="12" fill="#2A2212" stroke="#5B4518"\/><text x="150" y="24.5"[^>]*font-size="11.5"[^>]*>예상 -12원/);
   assert.match(live,/GNJ IDC 10.*x="12" y="87"[^>]*>RTT 28ms.*x="190" y="87"[^>]*>.*▼ 128KB\/s.*▲ 24KB\/s/);
-  const assertDefaultSizes=(svg)=>{
+  const fallback=svg=>{
     assert.match(svg,/<g id="ping"><text [^>]*font-size="13.5" font-weight="800"[^>]*>RTT 28ms/);
-    const rates=svg.match(/<g id="rates"><text ([^>]+)>/)?.[1];
-    assert.match(rates,/font-size="11.5" font-weight="700"/);
-    assert.doesNotMatch(rates,/transform=/);
+    assert.match(svg,/<g id="rates"><text (?![^>]*transform=)[^>]*font-size="11.5" font-weight="700"/);
   };
-  assertDefaultSizes(live);
+  fallback(live);
   const withRates=(down,up,rtt=28)=>renderDial({vpn:'연결됨',apply:'적용됨',server,rtt,down,up});
-  assertDefaultSizes(withRates('1.2 MB/s','512 B/s'));
-  const longer=withRates('999.9 KB/s','24 KB/s');
-  assert.match(longer,/<g id="ping"><text [^>]*font-size="13.5"/);
-  assert.match(longer,/<g id="rates"><text [^>]*font-size="10.5"/);
-  assert.doesNotMatch(longer,/<g id="rates"><text [^>]*transform=/);
-  const widest=withRates('123456.8 MB/s','987654.2 MB/s',2799);
-  assert.match(widest,/<g id="ping"><text [^>]*font-size="12.5"/);
-  assert.match(widest,/<g id="rates"><text [^>]*font-size="10.5"[^>]*transform="translate\(190 0\) scale\(0\./);
+  fallback(withRates('1.2 MB/s','512 B/s'));
+  for(const values of [['999.9 KB/s','24 KB/s',28],['123456.8 MB/s','987654.2 MB/s',2799]]){
+    const longer=withRates(...values);
+    assert.match(longer,/<g id="ping"><text [^>]*font-size="13.5"/);
+    assert.match(longer,/<g id="rates"><text [^>]*font-size="11.5"[^>]*transform="translate\(190 0\) scale\(0\./);
+  }
   assert.doesNotMatch(live,/id="country"|한국|id="apply"/);
   for(const [v,a] of [['연결됨','선택'],['미연결','적용됨'],['연결중','연결 45%'],['연결됨','저장 실패']]){
     const svg=dial(a,v);
@@ -47,11 +43,11 @@ test('B dial: connected uses gold cost, live RTT and compact rates without count
   const missing=renderDial({vpn:'연결됨',apply:'적용됨',server});
   assert.match(missing,/예상 —.*RTT -ms.*▼ —.*▲ —/);
 });
-test('keypads: 17px traffic, RTT label, free Full VPN and PING label',()=>{
+test('keypads: fitted traffic, RTT label, free Full VPN and PING label',()=>{
   const estimate=trafficEstimate(0,{dataPlan:'PPT',progConf:{mudfishFullvpnVid:4}});
   assert.equal(estimate,'무료 VPN');
   const svg=renderTrafficKey({vpn:'연결됨',rtt:28,down:'128 KB/s',up:'24 KB/s',estimate});
-  assert.match(svg,/RTT 28ms.*x="10" y="40" width="124" height="58".*font-size="17".*128 KB\/s.*font-size="17".*24 KB\/s.*x="10" y="104" width="124" height="28".*무료 VPN/);
+  assert.match(svg,/RTT 28ms.*x="10" y="40" width="124" height="58".*font-size="19".*128 KB\/s.*font-size="19".*24 KB\/s.*x="10" y="104" width="124" height="28".*무료 VPN/);
   assert.match(renderServerKey({name:'KT',country:'한국',rtt:12}),/x="12" y="126".*>PING 12ms/);
   assert.match(renderServerKey({name:'KT',country:'한국',offline:true}),/>런처 미실행/);
 });

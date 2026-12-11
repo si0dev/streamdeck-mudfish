@@ -464,7 +464,7 @@ test('104-16: toggle never sets an image, and wait shows a percentage only',asyn
 test('102-17: five distinct actions and every declared image, including login and coin, is packaged at both scales',()=>{
   const root=path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin');
   const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.2.1.0');
+  assert.equal(m.Version,'1.2.2.0');
   assert.deepEqual(m.OS,[{Platform:'mac',MinimumVersion:'12'},{Platform:'windows',MinimumVersion:'10'}]);
   assert.deepEqual(m.Actions.map(a=>a.UUID).sort(),['credit','relay','server','toggle','traffic'].map(x=>prefix+x));
   assert.equal(m.Actions[0].States[0].FontSize,10);assert.equal(m.Actions[0].States[0].TitleAlignment,'bottom');
@@ -551,7 +551,7 @@ test('104-19: pill labels, colors, geometry and SVG escaping',()=>{
   for(const [rtt,color] of [[149,'#7FE3A3'],[299,'#F5C06A'],[300,'#F08A8A'],[undefined,'#8A94A6']]){
     const svg=renderDial({vpn:'연결됨',apply:'적용됨',server,rtt,country:'일본'});
     const state=fromFeedback(dialPayload(svg));
-    assert.equal(state.ping.color,color);assert.equal(state.ping.font.size,13.5);
+    assert.equal(state.ping.color,color);assert.equal(state.ping.font.size,15.5);
     assert.doesNotMatch(svg,/<circle[^>]*cx="106"/);
   }
 });
@@ -661,7 +661,7 @@ test('100-26: fixed SVG dial baselines move the server up and ping/country down'
     const svg=renderDial({vpn:'연결됨',apply:'적용됨',server:{value:'Tokyo · AWS',size},rtt:45,country:'일본'});
     const [server]=readText(svg,'server'),[ping]=readText(svg,'ping'),[country]=readText(svg,'country');
     assert.equal(server.y,52+size*.35);assert.equal(server.size,size);
-    assert.deepEqual([ping.y,ping.size,country],[87,13.5,undefined]);
+    assert.deepEqual([ping.y,ping.size,country],[87,15.5,undefined]);
     assert.ok(ping.y-ping.size>server.y);
     assert.ok(server.y-server.size>8+24);
   }
@@ -737,7 +737,7 @@ test('110-04: tap and dial press share the four paths; hold never acts',async t=
 });
 test('110-05: VPN dial manifest name, tooltip and runtime trigger descriptions agree',async t=>{
   const m=JSON.parse(fs.readFileSync(path.join(__dirname,'../com.hanamehalio.mudfishvpn.sdPlugin/manifest.json'),'utf8'));
-  assert.equal(m.Version,'1.2.1.0');
+  assert.equal(m.Version,'1.2.2.0');
   const value={rotate:'서버 선택',push:'서버 적용 / 연결·해제',touch:'서버 적용 / 연결·해제'};
   const action=m.Actions.find(a=>a.UUID===prefix+'relay');
   assert.equal(action.Name,'VPN 다이얼');assert.equal(action.Tooltip,'VPN 다이얼');

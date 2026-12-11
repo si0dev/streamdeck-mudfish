@@ -126,8 +126,8 @@ test('traffic SVG follows D1 coordinates and colors; unavailable RTT is -ms',()=
   assert.match(svg,/x="12" y="14" width="(?:[4-7][0-9]|8[0-6])" height="22" rx="11" fill="#17332A"/);
   assert.match(svg,/#7FE3A3" text-anchor="middle">RTT -ms/);
   assert.match(svg,/x="10" y="40" width="124" height="58" rx="10" fill="#131823" stroke="#263042"/);
-  assert.match(svg,/x="20" y="69" [^>]*font-size="17" font-weight="700" fill="#93C5FD[^>]+>▼ 128 KB\/s/);
-  assert.match(svg,/x="20" y="90" [^>]*font-size="17" font-weight="700" fill="#C4B5FD[^>]+>▲ 24 KB\/s/);
+  assert.match(svg,/x="20" y="63.54" [^>]*font-size="19" font-weight="700" fill="#93C5FD[^>]+>▼ 128 KB\/s/);
+  assert.match(svg,/x="20" y="86.34" [^>]*font-size="19" font-weight="700" fill="#C4B5FD[^>]+>▲ 24 KB\/s/);
   assert.match(svg,/x="10" y="104" width="124" height="28" rx="9" fill="#2A2212" stroke="#5B4518"/);
   assert.match(svg,/x="72" y="121" [^>]+#FCD34D[^>]+>예상 -12원/);
 });

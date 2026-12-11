@@ -188,7 +188,7 @@ function renderDial({vpn,apply,server,rtt,country,estimate='예상 —',down='�
   const lineUnits=text=>[...text].reduce((sum,ch)=>sum+(em[ch]??(/[0-9]/.test(ch)?.56:.70)),0);
   const rttUnits=lineUnits(rttText), rateUnits=lineUnits(rates);
   const lineWidth=190-12-4, overlaps=(r,p)=>rttUnits*r+rateUnits*p>lineWidth;
-  const rateSize=overlaps(13.5,11.5)?10.5:11.5, rttSize=overlaps(13.5,rateSize)?12.5:13.5;
+  const rateSize=overlaps(15.5,12.5)?11.5:12.5, rttSize=overlaps(15.5,rateSize)?13.5:15.5;
   const rateScale=Math.min(1,(lineWidth-rttUnits*rttSize)/Math.max(1,rateUnits*rateSize));
   const liveRates=`<g id="rates"><text x="190" y="87" font-family="${DIAL_FONT}" font-size="${rateSize}" font-weight="700" letter-spacing="-0.57" text-anchor="end" xml:space="preserve"${rateScale<1?` transform="translate(190 0) scale(${rateScale.toFixed(4)} 1) translate(-190 0)"`:''}><tspan fill="#93C5FD">${xml(d)}</tspan><tspan fill="#C4B5FD">  ${xml(u)}</tspan></text></g>`;
   return '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'+
@@ -197,7 +197,7 @@ function renderDial({vpn,apply,server,rtt,country,estimate='예상 —',down='�
     (allInOne?estimatePill:apply==='적용됨'?'':`<g id="apply">${pill(rightX,right,applyBg)}${svgText(apply,192-right/2,baseline,13,700,applyFg,'middle')}</g>`)+
     `<g id="server">${svgServerText(server.value,14,+(52+server.size*.35).toFixed(2),server.size,180,undefined,allInOne?dialNameWidth:dialWidth)}</g>`+
     (allInOne?`<g id="ping">${svgText(rttText,12,87,rttSize,800,pingColor(rtt))}</g>`+liveRates:
-      `<g id="ping">${svgText('PING '+pingLabel(rtt),12,90,20,700,pingColor(rtt))}</g>`+
+      `<g id="ping">${svgText('PING '+pingLabel(rtt),12,90,17,700,pingColor(rtt))}</g>`+
       `<g id="country">${svgText(country,186,90,14,600,'#90CCE3','end')}</g>`)+'</svg>';
 }
 function dialPayload(svg){return {canvas:dataImage(svg)};}
@@ -370,6 +370,9 @@ function trafficRtt(points,u,s,rtts,stamp){
   const fallback=rtts.find(row=>Number(row?.sid)===sid)?.rttavg;
   return progressNumber(fallback)!==null&&validTrafficRtt(Number(fallback))?Number(fallback):undefined;
 }
+// Conservative numeral widths for the traffic key, with tighter punctuation.
+const rateGlyphUnits={'▼':85,'▲':85,' ':21,'.':19,'/':42,K:66,M:90,B:62,s:48,'—':100};
+const keyRateWidth=(text,size)=>[...text].reduce((sum,ch)=>sum+(rateGlyphUnits[ch]??(/[0-9]/.test(ch)?69:72)),0)*size/100;
 function renderTrafficKey({vpn=VPN.off,error,total='—',down='—',up='—',estimate='예상 —',rtt,netUnavailable=false}={}){
   const connected=vpn===VPN.on, waiting=vpn===VPN.wait, gray=!waiting&&!connected;
   const [bg,fg]=error?[ERROR_BG,ERROR_FG]:connected?['#17332A','#7FE3A3']:VPN_COLORS[waiting?VPN.wait:VPN.off];
@@ -387,10 +390,18 @@ function renderTrafficKey({vpn=VPN.off,error,total='—',down='—',up='—',est
   const fittedVolume=volumeScale===1?volumeText:volumeText.replace('<text ',`<text transform="translate(132 0) scale(${volumeScale.toFixed(4)} 1) translate(-132 0)" `);
   const cost=error?'—':gray?VPN.off:estimate;
   const fitted=fitSvgLabel(cost,108,12,14);
+  const visibleRate=value=>error||gray||netUnavailable?'—':waiting?'0 KB/s':value;
+  const downText='▼ '+visibleRate(down), upText='▲ '+visibleRate(up);
+  const x=20, rateBoxRight=134, padding=8;
+  const width=rateBoxRight-x-padding;
+  const fitRate=text=>Math.max(15,Math.min(20,Math.floor(width/keyRateWidth(text,1))));
+  const rateFont=Math.min(fitRate(downText),fitRate(upText));
+  // Center the group's visible ink, rather than the two baselines.
+  const downBaseline=+(69-.2875*rateFont).toFixed(2), upBaseline=+(69+.9125*rateFont).toFixed(2);
   return keyCard(
     `<g id="traffic-status">${rect(12,14,w,22,11,bg)}${fittedStatus}</g>`+
     `<g id="traffic-total">${fittedVolume}</g>`+
-    `<g id="traffic-rates">${rect(10,40,124,58,10,'#131823','#263042')}${svgServerText('▼ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':down),20,69,17,114,'#93C5FD')}${svgServerText('▲ '+(error||gray||netUnavailable?'—':waiting?'0 KB/s':up),20,90,17,114,'#C4B5FD')}</g>`+
+    `<g id="traffic-rates">${rect(10,40,124,58,10,'#131823','#263042')}${svgServerText(downText,x,downBaseline,rateFont,rateBoxRight-x,'#93C5FD',keyRateWidth)}${svgServerText(upText,x,upBaseline,rateFont,rateBoxRight-x,'#C4B5FD',keyRateWidth)}</g>`+
     `<g id="traffic-estimate">${rect(10,104,124,28,9,gray||error?'#2A2F3A':'#2A2212',gray||error?'#3A4351':'#5B4518')}${svgText(fitted.value,72,121,fitted.size,700,gray||error?'#B9C2D0':'#FCD34D','middle')}</g>`,error?ERROR_BORDER:undefined);
 }
 const KEY_ERROR={OFFLINE:'런처\n미실행',SIGNIN:'로그인\n필요'};

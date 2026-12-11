@@ -44,7 +44,7 @@ def manifest_check():
     forbidden='Bea'+'rer'
     assert not any(forbidden in p.read_text() for p in PLUGIN.rglob('*') if p.suffix in {'.js','.json','.html'})
     for slug in ('on','off','wait','warn','login','error'):image('imgs/'+slug,72)
-    assert m['Version']=='1.2.1.0' and enc['Encoder']['layout']=='layouts/dial.json'
+    assert m['Version']=='1.2.2.0' and enc['Encoder']['layout']=='layouts/dial.json'
     assert {p.name for p in (PLUGIN/'layouts').iterdir()}=={'dial.json'}
     assert 'setFeedbackLayout' not in js and 'name="size"' not in pi
     assert not re.search(r'child_process|\b(?:spawn|exec|execFile)\b|open -a|shell\.openExternal',js)
